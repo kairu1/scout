@@ -339,6 +339,18 @@ fn a_templated_shell_text_needs_the_attestation_in_every_spelling() {
         &["env", "-S", "sh -c", "{path}"],
         &["env", "-iS", "sh -c", "{path}"],
         &["env", "--split-string=sh -c", "{path}"],
+        &["env", "--split=sh -c", "{path}"],
+        &["bash", "-noprofile", "-c", "{path}"],
+        &["bash", "-login", "-c", "{path}"],
+        &["bash", "-rcfile", "/dev/null", "-c", "{path}"],
+        &["zsh", "-oextendedglob", "-c", "{path}"],
+        &["rbash", "-c", "{path}"],
+        &["bash-5.2", "-c", "{path}"],
+        &["fish", "--command", "{path}"],
+        &["fish", "--comm={path}"],
+        &["fish", "-C", "{path}"],
+        &["fish", "-ic", "{path}"],
+        &["fish", "--features", "x", "-c", "ls", "-c", "{path}"],
     ] {
         match load(argv, false) {
             Err(Error::ConfigInvalid { message, .. }) => {
@@ -354,6 +366,8 @@ fn a_templated_shell_text_needs_the_attestation_in_every_spelling() {
         &["bash", "-o", "pipefail", "-c", "ls \"$1\"", "bash", "{path}"],
         &["env", "A=b", "sh", "-c", "ls \"$1\"", "sh", "{path}"],
         &["bash", "{path}"],
+        &["bash", "-norc", "{path}"],
+        &["fish", "-c", "ls $argv", "{path}"],
         &["env", "LC_ALL=C", "ls", "{path}"],
         &["rg", "-c", "{query}"],
     ] {

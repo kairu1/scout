@@ -477,6 +477,9 @@ fn a_session_outside_tmux_lands_in_a_picker_with_panes_and_returns_the_cd() {
         "{root_keys}"
     );
     assert!(root_keys.contains("M-q") && root_keys.contains("kill-pane"), "{root_keys}");
+    // The table the leader waits in is the one asked about at the end.
+    let after_leader = world.tmux_ok(&["list-keys", "-T", "scout"]);
+    assert!(after_leader.contains("select-pane"), "{after_leader}");
     world.send(&picker, &["?"]);
     wait_for(
         "the help overlay",

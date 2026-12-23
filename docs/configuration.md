@@ -73,7 +73,8 @@ fallback), hand the placeholder to `sh` as a positional parameter:
 `["sh", "-c", "grep -rn \"$1\" . | head -60", "sh", "{query}"]`. The
 text after `-c` is fixed and is all the shell parses; `$1` is data, so no
 attestation is needed. A placeholder inside the `-c` text is the attested
-shape, in every spelling: `-lc`, `bash -o pipefail -c`, `env sh -c`.
+shape, however the shell is spelled: `-lc`, `bash -o pipefail -c`,
+`env sh -c`, `fish --command`.
 
 ## `when`
 
@@ -108,7 +109,7 @@ doctor` show the whole set; `doctor` also counts each mode's.
 `session = true` makes every run a session (as `scout --session` does).
 
 `tmux` says how a session gets its panes. `"auto"` (default): outside
-tmux, with tmux installed, scout starts a tmux session and runs the
+tmux, with tmux 3.2 or later installed, scout starts a tmux session and runs the
 picker inside it; already inside tmux, it uses that session; without
 tmux, the session runs in your terminal with no panes. `"never"` keeps
 tmux out of it entirely (also `--no-tmux` for one run). `"require"`

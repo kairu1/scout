@@ -324,7 +324,8 @@ fn run(
                 eprintln!(
                     "scout: the line above was printed, not run: this shell has not loaded \
                      scout's shell function. Open a new shell, or re-read your rc file \
-                     (`. ~/.bashrc`); if that changes nothing, see Shell integration in the README"
+                     (`. {}`); if that changes nothing, see Shell integration in the README",
+                    rc_file_of(&std::env::var("SHELL").unwrap_or_default())
                 );
             }
             return report(action, outcome);
@@ -381,6 +382,17 @@ fn run(
         if let Ok((s, last, visits)) = row_frecency(&conn, request.candidate_id) {
             picker.update_row(request.candidate_id, s, last, visits);
         }
+    }
+}
+
+/// The rc file a new terminal reads, by the user's login shell; the same
+/// choice `install-release.sh` makes.
+fn rc_file_of(shell: &str) -> &'static str {
+    match shell.rsplit('/').next().unwrap_or_default() {
+        "zsh" => "~/.zshrc",
+        "fish" => "~/.config/fish/config.fish",
+        _ if cfg!(target_os = "macos") => "~/.bash_profile",
+        _ => "~/.bashrc",
     }
 }
 

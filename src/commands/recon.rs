@@ -62,12 +62,13 @@ pub fn recon(
         (None, false) => {
             let chain = locations::discovery_chain()?;
             let config_path = config::discover(&chain)?;
+            let rc_files = rc_files(&home);
             run::own_state(
                 config_path.as_deref(),
                 &locations::trust_store()?,
                 &locations::index_db()?,
-                &wrapper_candidates(),
-                &run::rc_files(&home),
+                &wrapper_candidates(&rc_files, &home),
+                &rc_files,
                 ctx.euid,
             )
         }
@@ -82,23 +83,40 @@ pub fn recon(
     Ok(code)
 }
 
-/// Where the shell wrapper may live: beside the running binary, in a
-/// source checkout the binary was built in, where the release installer
-/// puts it (`$PREFIX/share/scout-dist`, next to `$PREFIX/bin`), or under
-/// the config directory. Only files that exist are checked.
-fn wrapper_candidates() -> Vec<PathBuf> {
+/// The rc files a shell may source the wrapper from, with zsh's own when
+/// `ZDOTDIR` moves it out of home.
+fn rc_files(home: &Path) -> Vec<PathBuf> {
+    let mut files = run::rc_files(home);
+    if let Some(dir) = std::env::var_os("ZDOTDIR").filter(|d| !d.is_empty()) {
+        let moved = PathBuf::from(dir).join(".zshrc");
+        if !files.contains(&moved) {
+            files.push(moved);
+        }
+    }
+    files
+}
+
+/// Where the shell wrapper may live: wherever an rc file sources it from,
+/// beside the running binary, in the source checkout the binary was built
+/// in, where the release installer puts it (`$PREFIX/share/scout-dist`,
+/// next to `$PREFIX/bin`), or under the config directory. Only files that
+/// exist are checked, each once.
+fn wrapper_candidates(rc_files: &[PathBuf], home: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             out.push(dir.join("scout.bash"));
-            out.push(dir.join("../shell/scout.bash"));
+            out.push(dir.join("../../shell/scout.bash"));
             out.push(dir.join("../share/scout-dist/scout.bash"));
         }
     }
     if let Ok(cfg) = platform::xdg::config_home() {
         out.push(cfg.join("scout/scout.bash"));
     }
-    out.into_iter().filter(|p| p.is_file()).collect()
+    out.extend(rc_files.iter().flat_map(|rc| run::sourced_wrappers(rc, home)));
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|p| p.is_file() && seen.insert(std::fs::canonicalize(p).unwrap_or(p.clone())));
+    out
 }
 
 fn canonical_text(path: &Path) -> crate::Result<String> {

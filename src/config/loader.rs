@@ -516,16 +516,60 @@ fn validate_action(path: &Path, raw: &RawAction, warnings: &mut Vec<String>) -> 
 /// an argument that merely spells a shell's name, which costs an
 /// attestation; missing a real one would run a filename as code.
 fn shell_text_positions(argv: &[&str]) -> Vec<usize> {
-    (0..argv.len()).filter_map(|at| shell_text_after(argv, at)).collect()
+    let mut texts = Vec::new();
+    for at in 0..argv.len() {
+        match shell_kind(argv[at]) {
+            // Shells disagree on whether the name after `-o` is part of the
+            // same word, so both readings count.
+            Some(ShellKind::Classic) => {
+                texts.extend(shell_text_after(argv, at, true));
+                texts.extend(shell_text_after(argv, at, false));
+            }
+            Some(ShellKind::Fish) => texts.extend(fish_texts(argv, at)),
+            None => {}
+        }
+    }
+    texts
 }
 
-fn shell_text_after(argv: &[&str], shell: usize) -> Option<usize> {
-    if !matches!(
-        program_name(argv[shell]),
-        "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" | "mksh" | "fish" | "csh" | "tcsh"
-    ) {
-        return None;
+enum ShellKind {
+    Classic,
+    Fish,
+}
+
+fn shell_kind(word: &str) -> Option<ShellKind> {
+    // `bash-5.2` and `ksh93` are the shells they are named after.
+    let name =
+        program_name(word).trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'));
+    match name {
+        "fish" => Some(ShellKind::Fish),
+        "sh" | "bash" | "rbash" | "dash" | "ash" | "zsh" | "rzsh" | "ksh" | "rksh" | "mksh"
+        | "lksh" | "pdksh" | "yash" | "posh" | "csh" | "tcsh" => Some(ShellKind::Classic),
+        _ => None,
     }
+}
+
+/// Bash's long options, which it also takes with a single dash: read as a
+/// cluster, `-norc` would hold a `c` and `-login` an `o`.
+const BASH_LONG_OPTIONS: [&str; 15] = [
+    "debug",
+    "debugger",
+    "dump-po-strings",
+    "dump-strings",
+    "help",
+    "init-file",
+    "login",
+    "noediting",
+    "noprofile",
+    "norc",
+    "posix",
+    "pretty-print",
+    "rcfile",
+    "restricted",
+    "verbose",
+];
+
+fn shell_text_after(argv: &[&str], shell: usize, o_takes_next: bool) -> Option<usize> {
     let mut takes_command = false;
     let mut at = shell + 1;
     while let Some(&word) = argv.get(at) {
@@ -533,15 +577,18 @@ fn shell_text_after(argv: &[&str], shell: usize) -> Option<usize> {
         if word == "--" || word == "-" {
             break;
         }
-        if word.starts_with("--") {
+        let long = word.trim_start_matches('-');
+        if word.starts_with("--") || (word.starts_with('-') && BASH_LONG_OPTIONS.contains(&long)) {
             // The two long options whose value is the next element.
-            if matches!(word, "--rcfile" | "--init-file") {
+            if matches!(long, "rcfile" | "init-file") {
                 at += 1;
             }
         } else if let Some(cluster) = word.strip_prefix(['-', '+']) {
             takes_command |= cluster.contains('c');
-            // Each `o` (or bash's `O`) names an option in the next element.
-            at += cluster.chars().filter(|c| matches!(c, 'o' | 'O')).count();
+            if o_takes_next {
+                // Each `o` (or bash's `O`) names an option in the next element.
+                at += cluster.chars().filter(|c| matches!(c, 'o' | 'O')).count();
+            }
         } else {
             at -= 1;
             break;
@@ -550,13 +597,43 @@ fn shell_text_after(argv: &[&str], shell: usize) -> Option<usize> {
     (takes_command && at < argv.len()).then_some(at)
 }
 
+/// Fish takes command text from `-c` and `-C`, from their long names or any
+/// abbreviation of them, attached or as the next element, more than once.
+fn fish_texts(argv: &[&str], shell: usize) -> Vec<usize> {
+    let mut texts = Vec::new();
+    for at in shell + 1..argv.len() {
+        let word = argv[at];
+        let attached = if word.starts_with("--") {
+            let (name, value) = word.split_once('=').map_or((word, false), |(n, _)| (n, true));
+            if !(abbreviates(name, "--command") || abbreviates(name, "--init-command")) {
+                continue;
+            }
+            value
+        } else {
+            let Some(cluster) = word.strip_prefix('-') else { continue };
+            let Some(flag) = cluster.find(['c', 'C']) else { continue };
+            flag + 1 < cluster.len()
+        };
+        let text = if attached { at } else { at + 1 };
+        if text < argv.len() {
+            texts.push(text);
+        }
+    }
+    texts
+}
+
+/// Whether `given` is `long` or a shortening of it, as getopt accepts.
+fn abbreviates(given: &str, long: &str) -> bool {
+    given.len() > 2 && long.starts_with(given)
+}
+
 /// `env -S` splits one element into a command line of its own, so a shell
 /// can hide inside it where the argv scan does not see one.
 fn env_splits_a_string(argv: &[&str]) -> bool {
     argv.iter().enumerate().any(|(at, word)| {
         program_name(word) == "env"
             && argv[at + 1..].iter().any(|option| {
-                option.starts_with("--split-string")
+                abbreviates(option.split('=').next().unwrap_or(option), "--split-string")
                     || (option.starts_with('-')
                         && !option.starts_with("--")
                         && option.contains('S'))

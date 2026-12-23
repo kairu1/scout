@@ -9,7 +9,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   guard:
@@ -39,6 +39,8 @@ jobs:
 
   publish:
     needs: [build, build-macos]
+    permissions:
+      contents: write # the one job that writes: it creates the release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -46,8 +48,14 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: every platform is there
+        run: |
+          ls -l dist
+          test "$(ls dist/scout-*.tar.gz | wc -l)" -eq 4
+          cd dist && sha256sum -c scout-*.tar.gz.sha256
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
+          fail_on_unmatched_files: true
           files: |
             dist/scout-*.tar.gz
             dist/scout-*.tar.gz.sha256

@@ -411,6 +411,15 @@ mod tests {
     /// character, and no ASCII character is ever taken for one.
     #[test]
     fn option_characters_cover_every_letter_but_the_accent_prefixes() {
+        // The US layout's Option row, letter by letter.
+        let row = "a\u{e5} b\u{222b} c\u{e7} d\u{2202} f\u{192} g\u{a9} h\u{2d9} j\u{2206} k\u{2da} l\u{ac} \
+                   m\u{b5} o\u{f8} p\u{3c0} q\u{153} r\u{ae} s\u{df} t\u{2020} v\u{221a} w\u{2211} x\u{2248} \
+                   y\u{a5} z\u{3a9}";
+        for pair in row.split_whitespace() {
+            let mut chars = pair.chars();
+            let letter = chars.next();
+            assert_eq!(option_letter(chars.next().unwrap()), letter, "{pair}");
+        }
         let mut letters: Vec<char> = ('\u{80}'..='\u{2fff}').filter_map(option_letter).collect();
         letters.sort_unstable();
         letters.dedup();

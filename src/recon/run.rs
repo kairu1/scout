@@ -114,6 +114,32 @@ pub fn wrapper_line(rc: &Path) -> Option<usize> {
         .map(|i| i + 1)
 }
 
+/// The wrapper files `rc` sources: the path on each live `source` line
+/// that names `scout.bash`. This is how one in a source checkout is found,
+/// since nothing about the installed binary says where that is.
+pub fn sourced_wrappers(rc: &Path, home: &Path) -> Vec<std::path::PathBuf> {
+    let Ok(file) = std::fs::File::open(rc) else { return Vec::new() };
+    let mut buf = Vec::new();
+    if std::io::Read::take(file, RC_SCAN_CAP as u64).read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&buf)
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let named = line.strip_prefix("source ").or_else(|| line.strip_prefix(". "))?;
+            let named = named.trim().trim_matches(['"', '\'']);
+            if !named.ends_with("scout.bash") {
+                return None;
+            }
+            let under_home =
+                ["~/", "$HOME/", "${HOME}/"].iter().find_map(|p| named.strip_prefix(p));
+            let path = under_home.map_or_else(|| Path::new(named).to_path_buf(), |r| home.join(r));
+            path.is_absolute().then_some(path)
+        })
+        .collect()
+}
+
 /// What a full run covered.
 #[derive(Debug, Default)]
 pub struct RunStats {

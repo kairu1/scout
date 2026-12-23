@@ -10,7 +10,9 @@
 //! keystroke spawns a pane; both are in. `[scout] session` is out: like
 //! the selected path or a marker file, it is an input that selects among
 //! actions the user has already approved (a `mode` clause is hashed, so
-//! both twins of a key are shown at approval), not a field of any action.
+//! both twins of a key are shown at approval), not a field of any action. `[scout] option_letters` is out
+//! as well, though it widens the ways to press a chord: it cannot name an
+//! action, only let a Mac's own character for an approved chord count as it.
 
 use std::collections::BTreeMap;
 

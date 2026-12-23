@@ -47,7 +47,8 @@ rather than a captured stdout.
 tmux operations are argv too. The command for a new pane is passed as
 separate arguments after `--`, so tmux runs it directly instead of through
 the user's shell; an argument ending in `;` is escaped because tmux reads
-a trailing `;` as a command separator; `send-keys` is never used. tmux is
+a trailing `;` as a command separator; `send-keys` only
+passes the leader key itself on to a pane, never text. tmux is
 detected by asking it, not by trusting the `TMUX` variable.
 
 A session outside tmux starts one. The launcher `exec`s the tmux client
@@ -117,7 +118,7 @@ finding without `--hidden`; such rows never appear in the picker.
 | `secret-exposed` | a credential-shaped name (`.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `id_rsa` and friends, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `credentials.json`, `kubeconfig`, ...) readable by others; `.ssh` not 0700 | critical when world-readable, high when group-readable |
 | `recent-foreign-write` | modified in the last 24 hours by another user | high |
 | `symlink-escape` | a link in an indexed directory leading into `/proc`, `/sys`, `/dev` (high) or outside your home (low) | high / low |
-| `acl-present` | a POSIX ACL is set, so effective permissions may be wider than the mode shows (presence only; the ACL is not parsed) | low |
+| `acl-present` | a POSIX ACL is set, so effective permissions may be wider than the mode shows (presence only; the ACL is not parsed; Linux only, elsewhere never reported) | low |
 | `entrypoint-changed` | a recorded entry point (`Makefile`, `justfile`, `package.json`, `Cargo.toml`, `pyproject.toml`, `setup.py`, `go.mod`, `.envrc`, root `*.sh`, git hooks) changed since `scout recon baseline` | high |
 
 Installing from a release (`install-release.sh`) downloads the tarball
@@ -128,19 +129,21 @@ notarised either). It then refuses a tarball missing
 a file or whose binary does not report the requested version, installs
 the binary, snippet and reference config to `$PREFIX`, and appends the
 marked block to one rc file once, on macOS with a PATH entry for the
-binary (rewriting it only if it sources an
-older location). It never writes a config into the discovery chain and
+binary (rewriting it, with a copy
+of the file kept beside it, only if it sources an older location; a block
+edited by hand or missing an end is left alone). It never writes a config into the discovery chain and
 never touches the data, state or config directories.
 
 Recon also reports on scout's own files: a config others can edit, a trust
-store or index wider than 0600, a shell wrapper others can edit (beside
-the binary, in its source checkout, in the release installer's
-`share/scout-dist`, or under the config directory), and the
+store or index wider than 0600, a shell wrapper others can edit (where an
+rc file sources it from, beside the binary, in its source checkout, in the
+release installer's `share/scout-dist`, or under the config directory), and the
 shell rc files (`~/.bashrc`, `~/.bash_profile`, `~/.bash_login`,
 `~/.zshrc`, `~/.profile`,
 `~/.config/fish/config.fish`): one that others can edit is a finding on
 its own, and the one holding the installer's marker line is named with
-its line number; nothing else in it is read or reported.
+its line number. The path on a line that sources `scout.bash` is followed;
+nothing else in the file is used or reported. zsh's `ZDOTDIR` is honoured.
 
 Recon judges permission bits and names, never file contents. Content
 scanning for `password=` is a different tool with a different

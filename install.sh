@@ -16,7 +16,7 @@ bindir="$prefix/bin"
 # creating an earlier one would hide the user's own.
 default_rc="$HOME/.bashrc"
 if [ "$(uname -s)" = "Darwin" ]; then
-    default_rc="$HOME/.zshrc"
+    default_rc="${ZDOTDIR:-$HOME}/.zshrc"
     case "${SHELL:-}" in */bash)
         default_rc="$HOME/.bash_profile"
         for f in .bash_profile .bash_login .profile; do
@@ -31,7 +31,7 @@ command -v cargo >/dev/null 2>&1 || {
 }
 
 echo "building scout (release)..."
-(cd "$here" && cargo build --locked --release)
+(cd "$here" && cargo build --locked --release --target-dir "$here/target")
 
 mkdir -p "$bindir"
 install -m755 "$here/target/release/scout" "$bindir/scout"

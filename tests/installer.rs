@@ -124,6 +124,10 @@ impl Sandbox {
     /// Run the installer as another machine would: a `uname` first on
     /// PATH answers for it, and the script picks its own rc file.
     fn run_as(&self, os: &str, arch: &str, shell: &str, version: &str) -> Output {
+        self.command_as(os, arch, shell, version).output().unwrap()
+    }
+
+    fn command_as(&self, os: &str, arch: &str, shell: &str, version: &str) -> Command {
         let shims = self.path("shims");
         fs::create_dir_all(&shims).unwrap();
         let uname = shims.join("uname");
@@ -131,7 +135,8 @@ impl Sandbox {
             .unwrap();
         fs::set_permissions(&uname, fs::Permissions::from_mode(0o755)).unwrap();
         let path = std::env::var("PATH").unwrap_or_default();
-        Command::new("sh")
+        let mut command = Command::new("sh");
+        command
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("install-release.sh"))
             .arg(version)
             .env_clear()
@@ -139,9 +144,8 @@ impl Sandbox {
             .env("HOME", self.path("home"))
             .env("PREFIX", self.path("prefix"))
             .env("SHELL", shell)
-            .env("SCOUT_RELEASE_BASE", format!("file://{}", self.path("dist").display()))
-            .output()
-            .unwrap()
+            .env("SCOUT_RELEASE_BASE", format!("file://{}", self.path("dist").display()));
+        command
     }
 
     fn rc(&self) -> String {
@@ -253,6 +257,7 @@ fn installs_updates_in_place_and_refuses_what_it_cannot_trust() {
         format!("export X=1\n\n{marker}\nsource /opt/old/shell/scout.bash\n{end}\nexport Y=2\n"),
     )
     .unwrap();
+    let old_rc = sb.rc();
     let out = sb.run(version);
     assert!(out.status.success(), "{}", text(&out));
     assert!(text(&out).contains("updated in"), "{}", text(&out));
@@ -260,6 +265,24 @@ fn installs_updates_in_place_and_refuses_what_it_cannot_trust() {
     assert_eq!(rc.matches(marker).count(), 1, "{rc}");
     assert!(rc.contains(&source_line) && !rc.contains("/opt/old/"), "{rc}");
     assert!(rc.contains("export X=1") && rc.contains("export Y=2"), "{rc}");
+    let backup = fs::read_to_string(sb.path("home/.bashrc.before-scout")).unwrap();
+    assert_eq!(backup, old_rc, "the file as it was is kept");
+
+    // 4a. A block without its end line: where it stops is a guess, and a
+    //     wrong one deletes the rest of the file. Left alone, and said so.
+    let damaged = format!("{marker}\nsource /opt/old/shell/scout.bash\nexport KEEP=1\n");
+    fs::write(sb.path("home/.bashrc"), &damaged).unwrap();
+    let out = sb.run(version);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert_eq!(sb.rc(), damaged);
+
+    // 4b. A block switched off by hand stays off, and is not called set up.
+    let off = format!("{marker}\n# {source_line}\n{end}\n");
+    fs::write(sb.path("home/.bashrc"), &off).unwrap();
+    let out = sb.run(version);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!text(&out).contains("already in"), "{}", text(&out));
+    assert_eq!(sb.rc(), off);
 
     // 5. A tarball that does not match its checksum installs nothing.
     let real_name = format!("scout-{version}-{}", target());
@@ -390,8 +413,57 @@ fn each_machine_gets_its_own_build_and_a_mac_gets_a_working_shell() {
     let profile = fs::read_to_string(sb.path("home/.profile")).unwrap();
     assert!(profile.starts_with("export X=1\n") && profile.contains(end), "{profile}");
 
+    // zsh reads its rc file from ZDOTDIR when that is set.
+    let sb = Sandbox::new("zdotdir");
+    sb.release_for("aarch64-apple-darwin", "9.9.9", Payload::Reports("9.9.9"), None);
+    fs::create_dir_all(sb.path("home/zsh")).unwrap();
+    let mut command = sb.command_as("Darwin", "arm64", "/bin/zsh", "9.9.9");
+    let out = command.env("ZDOTDIR", sb.path("home/zsh")).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(sb.path("home/zsh/.zshrc").exists() && !sb.path("home/.zshrc").exists());
+
+    // Under Rosetta an Apple Silicon Mac calls itself Intel.
+    let sb = Sandbox::new("rosetta");
+    sb.release_for("aarch64-apple-darwin", "9.9.9", Payload::Reports("9.9.9"), None);
+    let mut command = sb.command_as("Darwin", "x86_64", "/bin/zsh", "9.9.9");
+    let sysctl = sb.path("shims/sysctl");
+    fs::write(&sysctl, "#!/bin/sh\necho 1\n").unwrap();
+    fs::set_permissions(&sysctl, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+
     let sb = Sandbox::new("unknown");
     let out = sb.run_as("FreeBSD", "amd64", "/bin/sh", "9.9.9");
     assert!(!out.status.success());
     assert!(text(&out).contains("no release for this machine (FreeBSD amd64)"), "{}", text(&out));
+}
+
+/// `curl | sh` runs whatever arrived. A script cut short anywhere must
+/// install nothing rather than half of it.
+#[test]
+fn a_script_cut_short_does_nothing() {
+    if !can_run() {
+        return;
+    }
+    let sb = Sandbox::new("cut");
+    sb.release("9.9.9", Payload::Reports("9.9.9"), None);
+    let script =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("install-release.sh")).unwrap();
+    let cut_file = sb.path("cut.sh");
+    let last_line = script.len() - "main \"$@\"\n".len();
+    for at in (1..20).map(|i| script.len() * i / 20).chain([last_line]) {
+        fs::write(&cut_file, &script[..at]).unwrap();
+        let out = Command::new("sh")
+            .arg(&cut_file)
+            .arg("9.9.9")
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", sb.path("home"))
+            .env("PREFIX", sb.path("prefix"))
+            .env("SCOUT_RELEASE_BASE", format!("file://{}", sb.path("dist").display()))
+            .output()
+            .unwrap();
+        let touched = [sb.path("prefix/bin"), sb.path("prefix/share"), sb.path("home/.bashrc")];
+        assert!(!touched.iter().any(|p| p.exists()), "cut at {at}: {}", text(&out));
+    }
 }

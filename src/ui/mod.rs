@@ -387,10 +387,19 @@ impl App<'_> {
                 ..key
             });
         }
-        if let (Some(leader), true) = (leader, self.binds(&format!("alt-{letter}"))) {
+        if let (Some(leader), true) = (self.offered_leader(), self.binds(&format!("alt-{letter}")))
+        {
             self.notice = Some(format!("typed {c}; for alt-{letter} press {leader} then {letter}"));
         }
         Some(key)
+    }
+
+    /// The leader as this run can offer it: not when an action owns the
+    /// key, because then pressing it runs the action.
+    fn offered_leader(&self) -> Option<&str> {
+        let leader = self.config.keys.key_for(Operation::Leader)?;
+        let taken = self.config.actions.iter().any(|a| a.keybinding.as_deref() == Some(leader));
+        (!taken).then_some(leader)
     }
 
     /// Whether this run does something on `chord`.
@@ -584,6 +593,10 @@ impl<'a> Picker<'a> {
         let keep = self.app.selected_result().map(|r| r.path.clone());
         self.app.candidates = candidates;
         self.app.index_state = index_state;
+        // A confirm prompt described the old rows and its text is about to
+        // be replaced: an answer now would answer something unseen.
+        self.app.pending = None;
+        self.app.offered = None;
         self.app.refresh();
         if let Some(path) = keep {
             if let Some(pos) = self.app.results.iter().position(|r| r.path == path) {
@@ -812,7 +825,7 @@ fn event_loop(
             } else {
                 app.last_key = chord_name(&key);
                 app.last_unnamed = if app.last_key.is_none() {
-                    let leader = app.config.keys.key_for(Operation::Leader);
+                    let leader = app.offered_leader();
                     option_key_name(&key, leader, app.config.option_letters)
                         .or_else(|| Some(format!("not bindable: {}", raw_key_name(&key))))
                 } else {
@@ -1421,7 +1434,7 @@ fn draw_help(frame: &mut ratatui::Frame, app: &App<'_>) {
         ROWS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     rows.push(("a".into(), "at a finding prompt: accept the findings and run".into()));
     if !app.session {
-        if let Some(chord) = app.config.keys.key_for(Operation::Leader) {
+        if let Some(chord) = app.offered_leader() {
             rows.push((chord.to_string(), Operation::Leader.describe().to_string()));
         }
     }
@@ -1621,7 +1634,7 @@ fn draw_footer(frame: &mut ratatui::Frame, app: &App<'_>, area: Rect) {
         spans.push(Span::styled(" keys", label));
     }
     // Last and only whole, so a narrow window loses this hint first.
-    if let Some(chord) = app.config.keys.key_for(Operation::Leader) {
+    if let Some(chord) = app.offered_leader() {
         let hint = [
             Span::styled(format!("  {}  ", glyph::SEPARATOR), label),
             Span::styled(chord.to_string(), key),
@@ -1875,6 +1888,9 @@ mod tests {
 
     #[test]
     fn an_action_on_the_leaders_key_keeps_it() {
+        let taken = config_binding("ctrl-g");
+        assert_eq!(bare_app(&taken, "").offered_leader(), None, "not advertised either");
+        assert_eq!(bare_app(&Config::builtin_only(), "").offered_leader(), Some("ctrl-g"));
         let config = config_binding("ctrl-g");
         let mut app = bare_app(&config, "");
         let key = press('g', KeyModifiers::CONTROL);
@@ -1971,6 +1987,16 @@ mod tests {
         assert_eq!(app.read_alt(leader), None);
         assert!(app.answer_prompt(&plain('a')).is_none());
         assert!(matches!(app.confirm_or_dispatch(&name, "alt-a"), Some(Outcome::Run(_))));
+
+        // A finished re-index replaces the rows and the prompt's text, so
+        // the prompt is over too.
+        app.read_alt(plain('a')); // spends the leader pressed above
+        ask(&mut app);
+        assert!(!app.leader_armed);
+        let rows = app.candidates.clone();
+        let mut picker = Picker { app, terminal: None };
+        picker.replace_candidates(rows, IndexState::Ready { generation: 2, candidates: 1 });
+        assert!(picker.app.answer_prompt(&plain('a')).is_none(), "a is typing again");
     }
 
     /// Pasted text is never a key press: no Enter from a newline, no chord

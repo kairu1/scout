@@ -10,6 +10,23 @@
 - CI runs the suite and the release build on macOS.
 - Recon looks for the shell integration in `~/.bash_login` too.
 
+### Security
+- The shell attestation also covers bash's long options with one dash
+  (`bash -login -c`), `env --split`, restricted and versioned shells
+  (`rbash`, `bash-5.2`), and fish's `--command` and `-C`.
+- Recon follows the rc file's `source` line to the shell wrapper, so one in
+  a source checkout is judged too. It never was, despite the docs.
+
+### Fixed
+- A finding prompt ends when a re-index finishes. It used to lose its text
+  and still take the next `a` as consent.
+- `install-release.sh` no longer deletes the rest of an rc file whose scout
+  block has lost its end line; it keeps a copy before rewriting one, stops
+  when interrupted, does nothing if its download is cut short, and leaves
+  a block edited by hand alone.
+- `install.sh` installs what it just built when `CARGO_TARGET_DIR` is set.
+- The footer no longer offers a leader key that an action has taken.
+
 ## 0.4.6
 
 ### Security

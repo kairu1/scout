@@ -459,3 +459,35 @@ fn a_posix_acl_on_an_indexed_file_is_reported_as_acl_present() {
     assert!(acl[0][5].ends_with("/p/widened"), "{:?}", acl[0]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Installed from source, the wrapper stays in the checkout, which only
+/// the rc file's `source` line can say. A commented line sources nothing.
+#[test]
+fn a_wrapper_is_judged_wherever_an_rc_file_sources_it() {
+    let dir = sandbox("sourced");
+    let checkout = dir.join("checkout/shell");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let wrapper = checkout.join("scout.bash");
+    std::fs::write(&wrapper, "# wrapper\n").unwrap();
+    chmod(&wrapper, 0o666);
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let found = |line: String| {
+        std::fs::write(home.join(".zshrc"), format!("{line}\n")).unwrap();
+        scout::recon::run::sourced_wrappers(&home.join(".zshrc"), &home)
+    };
+    assert_eq!(found(format!("source \"{}\"", wrapper.display())), std::slice::from_ref(&wrapper));
+    assert_eq!(found(format!(". '{}'", wrapper.display())), std::slice::from_ref(&wrapper));
+    assert_eq!(found("source ~/x/scout.bash".into()), [home.join("x/scout.bash")]);
+    assert!(found(format!("# source \"{}\"", wrapper.display())).is_empty());
+
+    found(format!("source \"{}\"", wrapper.display()));
+    std::fs::create_dir_all(dir.join("tree")).unwrap();
+    run(&dir, &["index", dir.join("tree").to_str().unwrap()]);
+    let rows = tsv_rows(&stdout(&run(&dir, &["recon", "--format", "tsv"])));
+    assert!(
+        rows.iter().any(|r| r[1] == "own-wrapper-writable" && r[5].ends_with("shell/scout.bash")),
+        "{rows:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

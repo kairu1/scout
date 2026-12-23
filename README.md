@@ -30,8 +30,9 @@ to `~/.local/bin`, the shell snippet and reference config to
 bash reads), where it also puts `~/.local/bin` on your PATH.
 
 Updating is the same command: it replaces the binary and snippet,
-rewrites the rc block only if it sources an older location, and never
-writes or replaces your config. `sh -s -- 0.4.3` pins a version,
+rewrites the rc block only if it sources an older location (keeping a
+copy of the file), and never
+writes or replaces your config. `sh -s -- 0.4.7` pins a version,
 `PREFIX=/opt/tools` moves the install, `SCOUT_RC=~/.zshrc` picks another
 rc file, `SCOUT_NO_RC` set to anything leaves every rc file alone. Read the script first if piping to `sh` is not your habit:
 `curl -fsSLO …/install-release.sh && sh install-release.sh`.
@@ -111,7 +112,7 @@ reference config gives it a set on the same keys (`when = { mode =
 "session" }`): Enter opens a shell pane at the selection, `alt-c` is the
 one action that leaves and moves your shell.
 
-A session brings its own panes. With tmux installed, `scout -s` from a
+A session brings its own panes. With tmux 3.2 or later installed, `scout -s` from a
 plain shell starts a tmux session on scout's own server (`tmux -L scout`;
 your `~/.tmux.conf` still applies) and lands you in the picker inside it.
 A spawn step with `pane = "split-right"` runs in a new pane and scout
@@ -243,7 +244,7 @@ Recon reports ownership and mode problems (world- or group-writable,
 owned by someone else, setuid, setgid), credential-shaped files
 (`.env`, `*.pem`, `id_*`, ...) that others can read, links leading into
 system trees or out of your home, files another user changed in the last
-day, ACLs that widen a mode, and entry points that changed since you
+day, ACLs that widen a mode (on Linux), and entry points that changed since you
 recorded a baseline. The cheap checks run on every walk, and credential
 files are examined even when hidden files are not indexed or git ignores
 them. It judges permission bits, never file contents. It stores what it
