@@ -27,6 +27,7 @@ use rusqlite::Connection;
 
 use super::{logging, open_default_db, warn};
 use crate::actions::{self, Action, ActionCtx, ExecOutcome};
+use crate::palette::Depth;
 use crate::platform::time::unix_now;
 use crate::recon;
 use crate::tmux::{self, Decision, Tmux};
@@ -103,6 +104,7 @@ fn picker_inner(args: PickerArgs) -> crate::Result<u8> {
                 scout_exe: std::env::current_exe().unwrap_or_else(|_| "scout".into()),
                 cwd: std::env::current_dir().ok(),
                 print_to: args.print_to.clone(),
+                depth: Depth::from_env(),
             };
             match launch.prepare() {
                 Ok(client) => {
@@ -316,6 +318,15 @@ fn run(
             let outcome = actions::execute(action, &ctx, Some((&conn, request.candidate_id)));
             after_fix_action(&conn, action, &ctx, request.candidate_id, &home);
             let _ = index::recovery::shutdown(conn);
+            if outcome.failure.is_none()
+                && printed_at_a_person(action, &ctx, std::io::stdout().is_terminal())
+            {
+                eprintln!(
+                    "scout: the line above was printed, not run: this shell has not loaded \
+                     scout's shell function. Open a new shell, or re-read your rc file \
+                     (`. ~/.bashrc`); if that changes nothing, see Shell integration in the README"
+                );
+            }
             return report(action, outcome);
         }
 
@@ -371,6 +382,13 @@ fn run(
             picker.update_row(request.candidate_id, s, last, visits);
         }
     }
+}
+
+/// Whether an action's command landed on a terminal instead of reaching a
+/// shell that runs it. The wrapper always passes a file and `eval
+/// "$(scout)"` a pipe, so a terminal means neither is in place.
+fn printed_at_a_person(action: &Action, ctx: &ActionCtx<'_>, stdout_is_tty: bool) -> bool {
+    action.ends_session() && ctx.print_to.is_none() && stdout_is_tty
 }
 
 /// Exit code and stderr for the one-shot shape.
@@ -442,4 +460,30 @@ fn start_reindex(conn: &Connection) -> crate::Result<Option<ReindexJob>> {
         let _ = tx.send(result);
     });
     Ok(Some(ReindexJob { label, progress, done: rx }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wrapper passes a file and `eval "$(scout)"` a pipe; only a
+    /// command nobody will run gets the explanation.
+    #[test]
+    fn only_a_command_nobody_will_run_is_explained() {
+        let defaults = actions::compiled_defaults();
+        let go = defaults.iter().find(|a| a.ends_session()).expect("the built-in go prints");
+        let ctx = |print_to: Option<PathBuf>| ActionCtx {
+            path: "/p".into(),
+            query: String::new(),
+            home: "/h".into(),
+            print_to,
+            pane_runner: None,
+        };
+        assert!(printed_at_a_person(go, &ctx(None), true));
+        assert!(!printed_at_a_person(go, &ctx(None), false), "a pipe is eval");
+        assert!(
+            !printed_at_a_person(go, &ctx(Some("/tmp/f".into())), true),
+            "a file is the wrapper"
+        );
+    }
 }

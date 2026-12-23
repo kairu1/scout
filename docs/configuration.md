@@ -136,8 +136,12 @@ a file:
 The picker paints from the same six colours: gold frame and cursor for a
 one-shot `scout`, burgundy for a session, mocha lines, ivory for the
 selected row, sea green for matched characters, and the finding marker
-in whichever of gold or burgundy is not the accent. A terminal without
-24-bit colour shows its nearest colours.
+in whichever of gold or burgundy is not the accent. Scout sends 24-bit
+codes only when `COLORTERM` is `truecolor` or `24bit`; any other terminal
+gets stand-ins from the 256-colour table. `ssh` and container shells do
+not pass `COLORTERM` on by themselves (a container's `exec` takes
+`-e COLORTERM`). Setting it for a terminal without 24-bit colour garbles the
+picker.
 
 None of these enter the trust hash: they change where the picker runs,
 not what runs.
@@ -161,13 +165,16 @@ refused too: terminals send it as the capital letter.
 | `focus-picker` | `alt-h` | focus the picker's pane, from wherever you are |
 | `kill-pane` | `alt-q` | close the pane you press it in; refuses the picker's pane (from the picker, Esc leaves) |
 | `reindex` | `ctrl-r` | walk every indexed tree again, each the way it was walked, without leaving (works without tmux too) |
+| `leader` | `ctrl-g` | then a key: the same as alt plus that key; works in every mode, without tmux too |
 
 On scout's own tmux server (`tmux_server = "private"`) the focus keys,
 `zoom`, `focus-picker` and `kill-pane` are also installed as tmux key
 bindings while the picker runs, so the same keys work from any pane,
 including the way back to the picker. `kill-pane` checks the pane's role
 first and never kills the picker. Splits, windows and `close-pane` stay
-the picker's. Nothing is installed on a shared server.
+the picker's. The leader works there too: `ctrl-g`, then `h`, is the way
+back to the picker from a pane, and `ctrl-g` twice sends one `ctrl-g` to
+the program in the pane. Nothing is installed on a shared server.
 
 A `[keys]` entry may not use a key the picker owns (`Esc`, `Enter`,
 `Tab`, `Ctrl-C`, plain arrows, `Home`, `End`, `Backspace`, `Delete`, `?`,
@@ -175,13 +182,35 @@ A `[keys]` entry may not use a key the picker owns (`Esc`, `Enter`,
 default that collides with an action chord yields to the action with a
 warning at load. Without tmux the pane operations are absent from the help
 overlay, which says why. While the `?` overlay is open every key you press
-is named in its last row (Esc or `?` closes it), so a binding that does
+is named on its lower edge (Esc or `?` closes it), so a binding that does
 not fire can be checked against what your terminal delivers: a key the
-grammar cannot name is shown as what arrived, and `the character '÷'` for
-alt-w means the terminal sends Alt as an 8-bit character; turn on its
-"Alt/Option sends Escape" (or "meta sends escape") setting. On a
+grammar cannot name is shown as what arrived. On a
 scout-started server the alt-shift arrows arrive as distinct keys,
 `ctrl-alt-<arrow>` is the fallback for a terminal that eats them.
+
+## Terminals and Alt
+
+A terminal decides what Alt (Option on a Mac) sends, and scout only sees
+the result. Three things can arrive for alt-x:
+
+- **Escape and then x.** That is Alt, and everything works. Most Linux
+  terminals do this. On a Mac it is a setting: in Terminal, Settings,
+  Profiles, Keyboard, "Use Option as Meta key"; in iTerm2, Settings,
+  Profiles, Keys, Left Option key, "Esc+".
+- **A symbol**, `≈`. This is how macOS terminals ship. Scout reads the
+  symbols of the US layout as the chord they stand for. Nine letters
+  type a character that is a letter in some language (Option with a, c, f,
+  m, o, p, q, s and z: `å ç ƒ µ ø π œ ß Ω`); those stay text and the footer
+  names the leader when the chord is bound.
+- **Nothing, or a different key.** Option with e, i, n or u waits for a
+  letter to put an accent on. Terminal's Option with the left and right
+  arrows sends alt-b and alt-f, which nothing can tell from the real ones.
+
+The **leader** covers all three: press `ctrl-g`, let go, press the key.
+`ctrl-g` `e` is alt-e, `ctrl-g` `Right` is alt-right, `ctrl-g`
+`Shift-Left` is alt-shift-left. Esc cancels. An action that binds the
+leader's key keeps it. In the action pane (`Tab`) no chord is needed at
+all: type to narrow, Enter to run.
 
 ## Trust
 

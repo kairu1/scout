@@ -79,8 +79,16 @@ Matched characters are highlighted; rank is the order.
 | `Enter` | run the default action |
 | `Tab` | open the action pane: a filterable column of the actions that apply here |
 | `alt-<letter>`, `ctrl-<letter>` | run the action bound to that chord |
+| `ctrl-g`, then a key | the same as alt plus that key, for a terminal that does not send Alt |
 | `?` (empty search) | show the keys, including your own bindings |
 | `Esc`, `Ctrl-C` | quit |
+
+Every `alt-` key also works as `ctrl-g` and then the key, on any
+terminal and with no setup. macOS terminals ship with Option typing
+symbols instead of sending Alt: scout reads most of them as the chord
+anyway, and "Use Option as Meta key" (Terminal: Settings, Profiles,
+Keyboard) makes all of them work. See
+[Terminals and Alt](docs/configuration.md#terminals-and-alt).
 
 The picker draws on stderr; stdout is reserved for commands printed for
 your shell.
@@ -105,9 +113,9 @@ your `~/.tmux.conf` still applies) and lands you in the picker inside it.
 A spawn step with `pane = "split-right"` runs in a new pane and scout
 stays in its own; the `[keys]` table binds `split-right`, `split-down`,
 `new-window`, `focus-left/right/up/down`, `close-pane`, `zoom`,
-`focus-picker`, `kill-pane` and `reindex` to keys you choose (defaults:
+`focus-picker`, `kill-pane`, `reindex` and `leader` to keys you choose (defaults:
 `alt-right`, `alt-down`, `alt-w`, `alt-shift-<arrow>`, `alt-x`, `alt-z`,
-`alt-h`, `alt-q`, `ctrl-r`); on scout's own server the focus and zoom
+`alt-h`, `alt-q`, `ctrl-r`, `ctrl-g`); on scout's own server the focus and zoom
 keys work from every pane, `focus-picker` brings you back, and
 `kill-pane` closes the pane you are in (never the picker). When you `cd` into a
 project, or press Esc, scout detaches and your shell gets its prompt

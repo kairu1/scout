@@ -56,8 +56,8 @@ The private server's socket (`tmux -L scout`) lives in a directory tmux
 creates 0700 and owner-checks. Options are set on scout's own server when scout creates its session
 there, in memory, never by writing a file; nothing is set on the user's
 default server. While the picker runs on scout's own server its focus,
-zoom, focus-picker and kill-pane keys are tmux root bindings, and they
-are unbound when it leaves, which also unbinds a same-key binding the
+zoom, focus-picker, kill-pane and leader keys are tmux root bindings (the
+keys after the leader live in a table named `scout`), and they are unbound when it leaves, which also unbinds a same-key binding the
 user's `~/.tmux.conf` gave that server.
 On re-attach the launcher hands its `--print-to` file to the running
 picker through the session environment, which is same-user state, so

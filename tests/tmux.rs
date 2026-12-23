@@ -8,7 +8,7 @@
 //! environment here so scout sees "outside tmux" even when the test
 //! itself runs inside one.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -218,7 +218,7 @@ impl World {
         self.env(&mut command);
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = command.spawn().expect("script(1) provides the pty");
-        let stdin = child.stdin.take();
+        let stdin = child.stdin.take().unwrap();
         let mut stdout = child.stdout.take().unwrap();
         let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = buf.clone();
@@ -231,7 +231,7 @@ impl World {
                 sink.lock().unwrap().extend_from_slice(&chunk[..n]);
             }
         });
-        PtyRun { child, _stdin: stdin, buf, reader: Some(reader) }
+        PtyRun { child, stdin, buf, reader: Some(reader) }
     }
 
     /// Everything worth knowing when a wait times out.
@@ -294,7 +294,7 @@ impl World {
 
 struct PtyRun {
     child: std::process::Child,
-    _stdin: Option<std::process::ChildStdin>,
+    stdin: std::process::ChildStdin,
     buf: Arc<Mutex<Vec<u8>>>,
     reader: Option<std::thread::JoinHandle<()>>,
 }
@@ -302,6 +302,13 @@ struct PtyRun {
 impl PtyRun {
     fn snapshot(&self) -> String {
         String::from_utf8_lossy(&self.buf.lock().unwrap()).into_owned()
+    }
+
+    /// Bytes from the terminal itself, so they pass tmux's own key tables
+    /// (`send-keys -t` goes straight to a pane and skips them).
+    fn type_bytes(&self, bytes: &str) {
+        (&self.stdin).write_all(bytes.as_bytes()).unwrap();
+        (&self.stdin).flush().unwrap();
     }
 
     /// Wait for the wrapper to return and give back what the pty printed.
@@ -406,6 +413,37 @@ fn a_session_outside_tmux_lands_in_a_picker_with_panes_and_returns_the_cd() {
         || (world.pane_count() == 2).then_some(()),
     );
 
+    // 3a. A terminal that never sends Alt: the leader (ctrl-g) and then a
+    //     key is the same chord, in the picker and from a shell pane, and
+    //     a Mac's Option+x arrives as a symbol and still closes the pane.
+    let active = || world.tmux_ok(&["display-message", "-p", "-t", "=scout:", "#{pane_id}"]);
+    run.type_bytes("\x07");
+    wait_for(
+        "the leader to be acknowledged",
+        || world.diagnose(&run),
+        || world.screen(&picker).contains("now press the key").then_some(()),
+    );
+    run.type_bytes("\x1b[C");
+    wait_for(
+        "the leader's split",
+        || world.diagnose(&run),
+        || (world.pane_count() == 3).then_some(()),
+    );
+    assert_ne!(active().trim(), picker, "tmux focuses the new pane");
+    run.type_bytes("\x07");
+    run.type_bytes("h");
+    wait_for(
+        "the leader to bring focus back to the picker",
+        || world.diagnose(&run),
+        || (active().trim() == picker).then_some(()),
+    );
+    run.type_bytes("\u{2248}");
+    wait_for(
+        "option-x to close the pane",
+        || world.diagnose(&run),
+        || (world.pane_count() == 2).then_some(()),
+    );
+
     // 3b. `leave` (alt-c) is the exit action: the cd reaches the wrapper
     //     after the detach.
     world.send(&picker, &["M-c"]);
@@ -464,6 +502,9 @@ fn a_session_outside_tmux_lands_in_a_picker_with_panes_and_returns_the_cd() {
     assert!(world.tmux(&["has-session", "-t", "=scout"]).status.success(), "session survives Esc");
     let root_keys = world.tmux_ok(&["list-keys", "-T", "root"]);
     assert!(!root_keys.contains("M-h"), "bindings are removed when the picker leaves: {root_keys}");
+    assert!(!root_keys.contains("C-g"), "the leader too: {root_keys}");
+    let after_leader = world.tmux(&["list-keys", "-T", "scout"]);
+    assert!(after_leader.stdout.is_empty(), "and the keys after it");
 
     // 7. Nothing was killed by scout; the test kills its own server.
     world.tmux_ok(&["kill-server"]);

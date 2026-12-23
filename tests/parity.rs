@@ -592,6 +592,7 @@ fn owned_server_options_match_the_docs() {
         scout_exe: "/opt/scout".into(),
         cwd: None,
         print_to: None,
+        depth: scout::palette::Depth::True,
     };
     let options = launch.owned_server_options();
     assert!(!options.is_empty());
@@ -698,4 +699,31 @@ fn the_readme_index_flags_exist() {
         }
     }
     assert!(flags >= 6, "the row names the flags");
+}
+
+/// Which Option characters stay text is decided in code by whether the
+/// character is a letter; the configuration reference lists them, and
+/// names the `COLORTERM` values that turn 24-bit colour on.
+#[test]
+fn the_terminal_notes_match_the_code() {
+    use scout::config::keys::option_letter;
+    use scout::palette::Depth;
+    let doc = config_doc();
+    // U+2126 is a second spelling of the same capital omega.
+    let mut kept: Vec<(char, char)> = ('\u{80}'..'\u{2126}')
+        .filter(|c| c.is_alphabetic())
+        .filter_map(|c| option_letter(c).map(|letter| (letter, c)))
+        .collect();
+    kept.sort_unstable();
+    let shown: Vec<String> = kept.iter().map(|(_, c)| c.to_string()).collect();
+    assert!(doc.contains(&format!("`{}`", shown.join(" "))), "configuration.md lacks {shown:?}");
+    let letters: Vec<String> = kept.iter().map(|(l, _)| l.to_string()).collect();
+    let (last, rest) = letters.split_last().unwrap();
+    let listed = format!("{} and {last}", rest.join(", "));
+    let flat = doc.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains(&listed), "configuration.md lacks `{listed}`");
+    for value in ["truecolor", "24bit"] {
+        assert_eq!(Depth::from_colorterm(Some(value)), Depth::True);
+        assert!(doc.contains(&format!("`{value}`")), "configuration.md lacks `{value}`");
+    }
 }

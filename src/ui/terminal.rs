@@ -18,12 +18,14 @@ pub fn enter() -> std::io::Result<Terminal<CrosstermBackend<Stderr>>> {
     // A child that ran on this terminal may have left attributes, mouse
     // reporting or bracketed paste behind. Reset what can be reset before
     // taking the screen, so the picker never inherits a child's state.
+    // Bracketed paste is then asked for, so pasted text arrives as text
+    // and can never be read as key presses.
     let _ = crossterm::execute!(
         stderr,
         crossterm::style::ResetColor,
         crossterm::style::SetAttribute(crossterm::style::Attribute::Reset),
         crossterm::event::DisableMouseCapture,
-        crossterm::event::DisableBracketedPaste,
+        crossterm::event::EnableBracketedPaste,
         crossterm::terminal::EnableLineWrap
     );
     crossterm::execute!(stderr, EnterAlternateScreen)?;
@@ -60,6 +62,7 @@ pub fn wait_for_key() -> std::io::Result<bool> {
 /// never got as far as raw mode.
 pub fn restore() {
     let _ = disable_raw_mode();
+    let _ = crossterm::execute!(std::io::stderr(), crossterm::event::DisableBracketedPaste);
     // ratatui hides the cursor on every frame and only shows it again in
     // `Terminal`'s Drop, which `panic = "abort"` never runs.
     let _ = crossterm::execute!(std::io::stderr(), crossterm::cursor::Show);

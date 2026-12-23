@@ -23,7 +23,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::config::keys::{tmux_key_name, Keys, Operation};
+use crate::config::keys::{tmux_key_after_leader, tmux_key_name, Keys, Operation};
+use crate::palette::Depth;
 use crate::platform::fs as pfs;
 
 /// The server name scout's own sessions live on (`tmux -L scout`). One
@@ -161,6 +162,9 @@ pub struct Launch {
     /// The launcher's `--print-to` file, forwarded to the picker and
     /// recorded in the session environment.
     pub print_to: Option<PathBuf>,
+    /// What the launcher's terminal announced. tmux cannot see it, and
+    /// would flatten the palette to 256 colours by its own arithmetic.
+    pub depth: Depth,
 }
 
 impl Launch {
@@ -190,25 +194,34 @@ impl Launch {
         }
     }
 
-    /// `new-session -d -s NAME [-c CWD] -- <picker argv>`: a detached
+    /// The picker in the pane reads `COLORTERM` like any other; hand it
+    /// this terminal's answer, not the one the server was started with.
+    fn env_args(&self) -> [String; 2] {
+        let value = if self.depth == Depth::True { "truecolor" } else { "" };
+        ["-e".into(), format!("COLORTERM={value}")]
+    }
+
+    /// `new-session -d -s NAME -e COLORTERM=.. [-c CWD] -- <picker argv>`: a detached
     /// session whose first pane is the picker. Server-selecting arguments
     /// first, every element escaped.
     pub fn new_session_argv(&self) -> Vec<String> {
         let mut argv = self.server.args();
         argv.extend(["new-session".into(), "-d".into(), "-s".into(), self.session.clone()]);
+        argv.extend(self.env_args());
         argv.extend(self.cwd_args());
         argv.push("--".into());
         argv.extend(self.inner_argv());
         argv.into_iter().map(escape_trailing_semicolon).collect()
     }
 
-    /// `new-window -t =NAME [-c CWD] -- <picker argv>`: a fresh picker in
+    /// `new-window -t =NAME -e COLORTERM=.. [-c CWD] -- <picker argv>`: a fresh picker in
     /// a session that has none.
     pub fn new_window_argv(&self) -> Vec<String> {
         let mut argv = self.server.args();
         // `=NAME` alone would match a *window* named NAME first (a dead
         // picker's window keeps that name); `=NAME:` names the session.
         argv.extend(["new-window".into(), "-t".into(), format!("{}:", self.target())]);
+        argv.extend(self.env_args());
         argv.extend(self.cwd_args());
         argv.push("--".into());
         argv.extend(self.inner_argv());
@@ -225,8 +238,12 @@ impl Launch {
     /// The full client argv to `exec`. `-u` tells the client the terminal
     /// takes UTF-8: the picker draws with UTF-8 glyphs anyway, and without
     /// the flag a shell with no UTF-8 locale gets `_` for every corner.
+    /// `-T RGB` passes on a terminal's announcement of 24-bit colour.
     pub fn client_argv(&self) -> Vec<String> {
         let mut client = vec![tmux_binary().display().to_string(), "-u".to_string()];
+        if self.depth == Depth::True {
+            client.extend(["-T".to_string(), "RGB".to_string()]);
+        }
         client.extend(self.attach_argv());
         client
     }
@@ -348,6 +365,18 @@ impl Launch {
     }
 }
 
+/// The tmux key table that is active for one key after the leader.
+const LEADER_TABLE: &str = "scout";
+
+/// The `unbind-key` that undoes a `bind-key -n KEY ...` or a
+/// `bind-key -T TABLE KEY ...`.
+fn unbind_argv(bind: &[String]) -> Vec<String> {
+    let through_key = if bind[1] == "-T" { 4 } else { 3 };
+    let mut argv = vec!["unbind-key".to_string()];
+    argv.extend_from_slice(&bind[1..through_key]);
+    argv
+}
+
 /// (scope flag, option, value) for everything scout sets on its own
 /// server. The colours come from the palette the picker uses, so the
 /// tmux frame and the picker inside it are one design: sea green status
@@ -467,6 +496,7 @@ impl Tmux {
     /// the user's.
     pub fn root_bindings(&self, keys: &Keys) -> Vec<Vec<String>> {
         let mut out = Vec::new();
+        let leader = keys.key_for(Operation::Leader).and_then(tmux_key_name);
         for (op, chord) in keys.iter() {
             if !op.works_from_any_pane() {
                 continue;
@@ -488,9 +518,34 @@ impl Tmux {
                     None => continue,
                 },
             };
-            let mut argv = vec!["bind-key".to_string(), "-n".to_string(), key];
+            // The same operation after the leader, for a terminal that
+            // does not send Alt.
+            if let (Some(_), Some(key)) = (&leader, tmux_key_after_leader(chord)) {
+                let mut argv = ["bind-key", "-T", LEADER_TABLE, &key].map(String::from).to_vec();
+                argv.extend(command.iter().cloned());
+                out.push(argv);
+            }
+            let mut argv = ["bind-key", "-n", &key].map(String::from).to_vec();
             argv.extend(command);
             out.push(argv);
+        }
+        if let Some(leader) = leader {
+            // The picker reads its own leader, so its pane is sent the key;
+            // any other pane waits for the key after it. Twice sends it
+            // through, for a program that wants the key itself.
+            let role = format!("#{{{ROLE_OPTION}}}");
+            let (send, wait) =
+                (format!("send-keys {leader}"), format!("switch-client -T {LEADER_TABLE}"));
+            out.push(
+                ["bind-key", "-n", &leader, "if-shell", "-F", &role, &send, &wait]
+                    .map(String::from)
+                    .to_vec(),
+            );
+            out.push(
+                ["bind-key", "-T", LEADER_TABLE, &leader, "send-keys", &leader]
+                    .map(String::from)
+                    .to_vec(),
+            );
         }
         out
     }
@@ -509,8 +564,7 @@ impl Tmux {
     /// leaves: the focus-picker target is about to vanish.
     pub fn unbind_root_keys(&self, keys: &Keys) {
         for argv in self.root_bindings(keys) {
-            let unbind = ["unbind-key".to_string(), "-n".to_string(), argv[2].clone()];
-            let _ = run_tmux(&unbind);
+            let _ = run_tmux(&unbind_argv(&argv));
         }
     }
 
@@ -580,7 +634,8 @@ impl Tmux {
             // From the picker there is no pane to kill but its own, and
             // that one leaves with Esc. The tmux-wide binding is the
             // operation's real home; see `root_bindings`.
-            Operation::KillPane | Operation::Reindex => return None,
+            // Re-index and the leader are not tmux's business.
+            Operation::KillPane | Operation::Reindex | Operation::Leader => return None,
         };
         if matches!(op, Operation::SplitRight | Operation::SplitDown | Operation::NewWindow) {
             // Print the new pane's id so it can be closed later.
@@ -735,6 +790,7 @@ mod tests {
             scout_exe: "/opt/scout".into(),
             cwd: Some("/home/u/w".into()),
             print_to: Some("/tmp/scout.abc".into()),
+            depth: Depth::True,
         }
     }
 
@@ -767,7 +823,23 @@ mod tests {
     fn root_bindings_cover_focus_zoom_and_the_picker_and_nothing_else() {
         let t = tmux();
         let bindings = t.root_bindings(&Keys::default());
-        assert_eq!(bindings.len(), 7, "{bindings:?}");
+        let (after_leader, bindings): (Vec<_>, Vec<_>) =
+            bindings.into_iter().partition(|b| b[1] == "-T");
+        assert_eq!(bindings.len(), 8, "seven operations and the leader: {bindings:?}");
+        // Each operation answers after the leader too, on the same command.
+        for b in bindings.iter().filter(|b| b[2] != "C-g") {
+            let mut twin = ["bind-key", "-T", LEADER_TABLE, &b[2].replacen("M-", "", 1)]
+                .map(String::from)
+                .to_vec();
+            twin.extend_from_slice(&b[3..]);
+            assert!(after_leader.contains(&twin), "no leader twin for {b:?}");
+        }
+        assert_eq!(after_leader.len(), 8, "the seven twins and the doubled leader");
+        assert_eq!(unbind_argv(&bindings[0]), ["unbind-key", "-n", &bindings[0][2]]);
+        assert_eq!(
+            unbind_argv(&after_leader[0]),
+            ["unbind-key", "-T", LEADER_TABLE, &after_leader[0][3]]
+        );
         let kill = bindings.iter().find(|b| b[2] == "M-q").expect("kill-pane bound");
         assert_eq!(kill[3], "if-shell");
         assert_eq!(kill[5], "#{@scout_role}", "guarded on the pane's role");
@@ -936,6 +1008,8 @@ mod tests {
                 "-d",
                 "-s",
                 "scout",
+                "-e",
+                "COLORTERM=truecolor",
                 "-c",
                 "/home/u/w",
                 "--",
@@ -951,9 +1025,16 @@ mod tests {
         assert!(client[0].ends_with("tmux"), "{client:?}");
         assert_eq!(
             &client[1..],
-            ["-u", "-L", "scout", "attach-session", "-t", "=scout"],
-            "the client is told the terminal takes UTF-8"
+            ["-u", "-T", "RGB", "-L", "scout", "attach-session", "-t", "=scout"],
+            "the client is told the terminal takes UTF-8 and announced 24-bit colour"
         );
+        // A terminal that announced nothing: no claim made for it, and a
+        // server started from a better one does not make it either.
+        let plain = Launch { depth: Depth::Indexed, ..launch() };
+        assert!(!plain.client_argv().contains(&"RGB".to_string()));
+        for argv in [plain.new_session_argv(), plain.new_window_argv()] {
+            assert!(argv.contains(&"COLORTERM=".to_string()), "{argv:?}");
+        }
         let win = l.new_window_argv();
         assert_eq!(&win[..5], ["-L", "scout", "new-window", "-t", "=scout:"]);
         assert!(win.ends_with(&["--print-to".to_string(), "/tmp/scout.abc".to_string()]));

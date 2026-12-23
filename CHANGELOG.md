@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.4.5
+
+Keys that work on a terminal that does not send Alt.
+
+### Added
+- The leader, `ctrl-g`: press it, then a key, and scout reads alt plus
+  that key. It needs nothing from the terminal, works in both modes, and
+  on scout's own tmux server works from every pane (twice sends `ctrl-g`
+  through). `[keys] leader` moves it.
+- The symbols a Mac types for Option plus a letter (`≈` for x, `∑` for w)
+  are read as the alt chord. Characters that are letters in some language
+  (`ß`, `ç`, `ø`) stay text, and the footer names the leader.
+- A one-shot action whose command lands on a terminal says that this shell
+  has not loaded scout's shell function, instead of just printing it.
+
+### Changed
+- An alt chord nothing binds says so in the footer; it used to type its
+  letter into the search.
+- Pasted text is only ever text: a newline in it no longer presses Enter.
+- 24-bit colour codes are sent only to a terminal that announces them
+  (`COLORTERM`); any other gets chosen stand-ins from the 256-colour
+  table. A session tells tmux what the terminal announced.
+- The outer frame carries the mode's colour, gold or burgundy, as the
+  README already said.
+- The key test in `?` is on the overlay's edge, where a short window
+  cannot clip it.
+
+### Security
+- SQLite 3 update through `rusqlite` 0.41 (RUSTSEC-2026-0459), `rustix`
+  1.1.6 (RUSTSEC-2026-0486), and four yanked crates replaced.
+
 ## 0.4.4
 
 One command installs and updates.

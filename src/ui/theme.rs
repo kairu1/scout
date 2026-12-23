@@ -7,20 +7,23 @@
 
 use ratatui::style::Color;
 
-use crate::palette::{self, Rgb};
+use crate::palette::{self, Depth, Rgb};
 
-fn color(rgb: Rgb) -> Color {
-    Color::Rgb(rgb.0, rgb.1, rgb.2)
+fn color(rgb: Rgb, depth: Depth) -> Color {
+    match depth {
+        Depth::True => Color::Rgb(rgb.0, rgb.1, rgb.2),
+        Depth::Indexed => Color::Indexed(rgb.3),
+    }
 }
 
 /// The roles a colour plays. Every styled span in the picker names one
 /// of these, never a colour directly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
-    /// Titles, the cursor, the selected row's marker, action keys, the
+    /// The outer frame, titles, the cursor, the selected row's marker, action keys, the
     /// warning banner: the mode's own colour.
     pub accent: Color,
-    /// Frame lines, section titles, hints.
+    /// Inner frame lines, section titles, hints.
     pub chrome: Color,
     /// The selected row's text.
     pub text: Color,
@@ -33,24 +36,24 @@ pub struct Theme {
 }
 
 impl Theme {
-    pub fn for_session(session: bool) -> Theme {
+    pub fn for_session(session: bool, depth: Depth) -> Theme {
         if session {
             Theme {
-                accent: color(palette::BURGUNDY),
-                chrome: color(palette::MOCHA),
-                text: color(palette::IVORY),
-                muted: color(palette::NUDE),
-                matched: color(palette::SEA_GREEN),
-                finding: color(palette::GOLD),
+                accent: color(palette::BURGUNDY, depth),
+                chrome: color(palette::MOCHA, depth),
+                text: color(palette::IVORY, depth),
+                muted: color(palette::NUDE, depth),
+                matched: color(palette::SEA_GREEN, depth),
+                finding: color(palette::GOLD, depth),
             }
         } else {
             Theme {
-                accent: color(palette::GOLD),
-                chrome: color(palette::MOCHA),
-                text: color(palette::IVORY),
-                muted: color(palette::NUDE),
-                matched: color(palette::SEA_GREEN),
-                finding: color(palette::BURGUNDY),
+                accent: color(palette::GOLD, depth),
+                chrome: color(palette::MOCHA, depth),
+                text: color(palette::IVORY, depth),
+                muted: color(palette::NUDE, depth),
+                matched: color(palette::SEA_GREEN, depth),
+                finding: color(palette::BURGUNDY, depth),
             }
         }
     }
@@ -65,13 +68,15 @@ mod tests {
     /// glance without the picker looking like a different tool.
     #[test]
     fn a_session_is_burgundy_and_a_one_shot_picker_is_gold() {
-        let one_shot = Theme::for_session(false);
-        let session = Theme::for_session(true);
-        assert_eq!(one_shot.accent, color(palette::GOLD));
-        assert_eq!(session.accent, color(palette::BURGUNDY));
-        assert_ne!(one_shot.finding, one_shot.accent, "a finding is never the accent colour");
-        assert_ne!(session.finding, session.accent);
-        assert_eq!(one_shot.chrome, session.chrome);
-        assert_eq!(one_shot.matched, session.matched);
+        for depth in [Depth::True, Depth::Indexed] {
+            let one_shot = Theme::for_session(false, depth);
+            let session = Theme::for_session(true, depth);
+            assert_eq!(one_shot.accent, color(palette::GOLD, depth));
+            assert_eq!(session.accent, color(palette::BURGUNDY, depth));
+            assert_ne!(one_shot.finding, one_shot.accent, "a finding is never the accent colour");
+            assert_ne!(session.finding, session.accent);
+            assert_eq!(one_shot.chrome, session.chrome);
+            assert_eq!(one_shot.matched, session.matched);
+        }
     }
 }

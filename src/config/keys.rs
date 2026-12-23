@@ -1,5 +1,5 @@
 //! The `[keys]` table: plain-word pane operations bound to keys the user
-//! chooses, plus the re-index key. The names are scout's vocabulary; the
+//! chooses, plus the re-index key and the leader. The names are scout's vocabulary; the
 //! translation to tmux lives in the `tmux` module.
 //!
 //! Owns: the closed operation set, its defaults and descriptions, the
@@ -7,7 +7,8 @@
 //! entries over the defaults, and the chord-to-tmux key-name mapping.
 //! Refuses to know about: running tmux, the picker, the trust hash.
 //! Exposes: `Operation`, `ALL_OPERATIONS`, `Keys`, `normalise_chord`,
-//! `tmux_key_name`, `PICKER_OWNED_KEYS`.
+//! `tmux_key_name`, `tmux_key_after_leader`, `option_letter`,
+//! `PICKER_OWNED_KEYS`.
 //!
 //! One key grammar serves the table: `<mods>-<key>`, where `<mods>` is a
 //! `-`-joined subset of `ctrl`, `alt`, `shift` in that order and `<key>` is
@@ -17,7 +18,7 @@
 
 use std::collections::BTreeMap;
 
-/// A named pane operation, or the re-index key.
+/// A named pane operation, the re-index key, or the leader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Operation {
     SplitRight,
@@ -36,9 +37,12 @@ pub enum Operation {
     /// on scout's own server; refuses the picker's pane.
     KillPane,
     Reindex,
+    /// Stands in for Alt on the next key, for terminals that do not send
+    /// Alt. Works in every mode, unlike the rest of the table.
+    Leader,
 }
 
-pub const ALL_OPERATIONS: [Operation; 12] = [
+pub const ALL_OPERATIONS: [Operation; 13] = [
     Operation::SplitRight,
     Operation::SplitDown,
     Operation::NewWindow,
@@ -51,6 +55,7 @@ pub const ALL_OPERATIONS: [Operation; 12] = [
     Operation::FocusPicker,
     Operation::KillPane,
     Operation::Reindex,
+    Operation::Leader,
 ];
 
 impl Operation {
@@ -68,6 +73,7 @@ impl Operation {
             Operation::FocusPicker => "focus-picker",
             Operation::KillPane => "kill-pane",
             Operation::Reindex => "reindex",
+            Operation::Leader => "leader",
         }
     }
 
@@ -90,18 +96,20 @@ impl Operation {
             Operation::FocusPicker => "focus the picker, from any pane",
             Operation::KillPane => "close the pane you are in (never the picker), from any pane",
             Operation::Reindex => "re-index every indexed tree without leaving",
+            Operation::Leader => "then a key: same as alt/option + that key",
         }
     }
 
-    /// Whether the operation needs tmux. Re-index does not.
+    /// Whether the operation needs tmux. Re-index and the leader do not.
     pub fn needs_tmux(&self) -> bool {
-        !matches!(self, Operation::Reindex)
+        !matches!(self, Operation::Reindex | Operation::Leader)
     }
 
     /// The key an operation has when the user says nothing. Alt with an
     /// arrow or a letter, because most terminals deliver those; Alt-Shift
-    /// with an arrow for focus. The help overlay's key-test line shows
-    /// what a terminal actually sends, for the ones that do not.
+    /// with an arrow for focus. The leader is a Ctrl letter because that is
+    /// one byte every terminal sends the same way. The help overlay's
+    /// key-test line shows what a terminal actually sends.
     pub fn default_key(&self) -> &'static str {
         match self {
             Operation::SplitRight => "alt-right",
@@ -116,6 +124,7 @@ impl Operation {
             Operation::FocusPicker => "alt-h",
             Operation::KillPane => "alt-q",
             Operation::Reindex => "ctrl-r",
+            Operation::Leader => "ctrl-g",
         }
     }
 
@@ -174,6 +183,49 @@ pub fn tmux_key_name(chord: &str) -> Option<String> {
     };
     out.push_str(named);
     Some(out)
+}
+
+/// The key to press after the leader for an `alt-` chord, as tmux names it:
+/// `alt-h` is `h`, `alt-shift-left` is `S-Left`. `None` for a chord
+/// without Alt, which needs no leader.
+pub fn tmux_key_after_leader(chord: &str) -> Option<String> {
+    let chord = normalise_chord(chord)?;
+    if !chord.split('-').any(|part| part == "alt") {
+        return None;
+    }
+    Some(tmux_key_name(&chord)?.replacen("M-", "", 1))
+}
+
+/// The letter whose Option chord types `c` on a Mac with the US layout and
+/// Option left as a character key, which is how macOS terminals ship.
+/// Option with e, i, n or u types nothing by itself (they are accent
+/// prefixes), so those four can only be reached through the leader.
+pub fn option_letter(c: char) -> Option<char> {
+    Some(match c {
+        '\u{e5}' => 'a',
+        '\u{222b}' => 'b',
+        '\u{e7}' => 'c',
+        '\u{2202}' => 'd',
+        '\u{192}' => 'f',
+        '\u{a9}' => 'g',
+        '\u{2d9}' => 'h',
+        '\u{2206}' => 'j',
+        '\u{2da}' => 'k',
+        '\u{ac}' => 'l',
+        '\u{b5}' => 'm',
+        '\u{f8}' => 'o',
+        '\u{3c0}' => 'p',
+        '\u{153}' => 'q',
+        '\u{ae}' => 'r',
+        '\u{df}' => 's',
+        '\u{2020}' => 't',
+        '\u{221a}' => 'v',
+        '\u{2211}' => 'w',
+        '\u{2248}' => 'x',
+        '\u{a5}' => 'y',
+        '\u{3a9}' | '\u{2126}' => 'z',
+        _ => return None,
+    })
 }
 
 /// Keys the picker itself handles, written in the same normalised form
@@ -345,6 +397,25 @@ mod tests {
             assert_eq!(tmux_key_name(chord).as_deref(), Some(tmux), "{chord}");
         }
         assert_eq!(tmux_key_name("meta-w"), None);
+    }
+
+    #[test]
+    fn a_chord_after_the_leader_loses_its_alt_and_nothing_else() {
+        assert_eq!(tmux_key_after_leader("alt-h").as_deref(), Some("h"));
+        assert_eq!(tmux_key_after_leader("alt-shift-left").as_deref(), Some("S-Left"));
+        assert_eq!(tmux_key_after_leader("ctrl-alt-up").as_deref(), Some("C-Up"));
+        assert_eq!(tmux_key_after_leader("ctrl-r"), None, "no alt, no leader needed");
+    }
+
+    /// Every letter except the four accent prefixes has an Option
+    /// character, and no ASCII character is ever taken for one.
+    #[test]
+    fn option_characters_cover_every_letter_but_the_accent_prefixes() {
+        let mut letters: Vec<char> = ('\u{80}'..='\u{2fff}').filter_map(option_letter).collect();
+        letters.sort_unstable();
+        letters.dedup();
+        assert_eq!(letters.iter().collect::<String>(), "abcdfghjklmopqrstvwxyz");
+        assert!(('\0'..='\u{7f}').all(|c| option_letter(c).is_none()));
     }
 
     #[test]

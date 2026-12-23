@@ -30,7 +30,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -39,8 +39,9 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListSt
 use ratatui::Terminal;
 
 use crate::actions::Applicability;
-use crate::config::keys::Operation;
+use crate::config::keys::{option_letter, Operation};
 use crate::config::Config;
+use crate::palette::Depth;
 use crate::recon::store::StoredFinding;
 use crate::recon::Severity;
 use crate::search::matcher::NucleoMatcher;
@@ -117,6 +118,8 @@ struct App<'a> {
     /// What the terminal sent for the last key scout could not name, so
     /// the help overlay can show it instead of a shrug.
     last_unnamed: Option<String>,
+    /// The leader was pressed: the next key counts as held with Alt.
+    leader_armed: bool,
     reindex: Option<ReindexJob>,
     /// The last key received, in the `[keys]` grammar, for the help
     /// overlay's key-test line.
@@ -295,6 +298,98 @@ impl App<'_> {
         self.refresh();
     }
 
+    /// Pasted text goes where typing goes, minus the control characters
+    /// (a trailing newline must not press Enter).
+    fn paste(&mut self, text: &str) {
+        if self.help {
+            return;
+        }
+        self.no_config_banner = false;
+        self.notice = None;
+        self.pending = None;
+        self.leader_armed = false;
+        let text = text.chars().filter(|c| !c.is_control());
+        if self.menu.is_some() {
+            self.action_query.extend(text);
+            self.menu = Some(0);
+        } else {
+            for c in text {
+                self.caret = caret::insert(&mut self.query, self.caret, c);
+            }
+            self.retarget();
+        }
+    }
+
+    /// Turn the ways a terminal can fail to send Alt into the Alt chord
+    /// that was meant. `None` when the key is used up here: the leader
+    /// itself, or its cancellation.
+    ///
+    /// Two of them: the leader key, which works anywhere, and the
+    /// characters a Mac types for Option plus a letter. Of those, the
+    /// symbols are always read as the chord. The ones that are letters in
+    /// some language (`\u{df}`, `\u{e7}`, `\u{f8}`) stay text, because running an
+    /// action on somebody's ordinary typing is the worse mistake; the
+    /// footer names the leader instead.
+    fn read_alt(&mut self, key: KeyEvent) -> Option<KeyEvent> {
+        let leader = self.config.keys.key_for(Operation::Leader);
+        if std::mem::take(&mut self.leader_armed) {
+            let again = leader.is_some() && chord_name(&key).as_deref() == leader;
+            if key.code == KeyCode::Esc || again {
+                return None;
+            }
+            if is_ctrl_c(&key) {
+                return Some(key);
+            }
+            return Some(KeyEvent { modifiers: key.modifiers | KeyModifiers::ALT, ..key });
+        }
+        // An action that binds the leader's key in this mode keeps it.
+        if leader.is_some()
+            && chord_name(&key).as_deref() == leader
+            && chord_action(self, &key).is_none()
+        {
+            self.leader_armed = true;
+            self.notice = Some(format!(
+                "{} {} now press the key alone {} esc cancels",
+                leader.unwrap_or_default(),
+                glyph::SEPARATOR,
+                glyph::SEPARATOR
+            ));
+            return None;
+        }
+        let KeyCode::Char(c) = key.code else { return Some(key) };
+        let Some(letter) = option_letter(c).filter(|_| types_text(&key)) else {
+            return Some(key);
+        };
+        if !c.is_alphabetic() {
+            return Some(KeyEvent {
+                code: KeyCode::Char(letter),
+                modifiers: KeyModifiers::ALT,
+                ..key
+            });
+        }
+        if let (Some(leader), true) = (leader, self.binds(&format!("alt-{letter}"))) {
+            self.notice = Some(format!("typed {c}; for alt-{letter} press {leader} then {letter}"));
+        }
+        Some(key)
+    }
+
+    /// Whether this run does something on `chord`.
+    fn binds(&self, chord: &str) -> bool {
+        self.config.actions.iter().any(|a| a.keybinding.as_deref() == Some(chord))
+            || (self.session && self.config.keys.operation_for(chord).is_some())
+    }
+
+    /// Why the last key, an Alt chord, did nothing.
+    fn unbound_notice(&self) -> String {
+        let chord = self.last_key.as_deref().unwrap_or("that key");
+        match self.config.keys.operation_for(chord) {
+            Some(op) if !self.session => {
+                format!("{chord} is {}, in a session only (scout -s)", op.name())
+            }
+            _ => format!("{chord} is not bound here; tab lists the actions"),
+        }
+    }
+
     /// Backspace: delete the whole cluster *before* the caret.
     fn delete_back(&mut self) {
         if let Some(caret) = caret::delete_back(&mut self.query, self.caret) {
@@ -404,8 +499,9 @@ impl<'a> Picker<'a> {
             session,
             in_tmux,
             no_tmux_reason: None,
-            theme: Theme::for_session(session),
+            theme: Theme::for_session(session, Depth::from_env()),
             last_unnamed: None,
+            leader_armed: false,
             reindex: None,
             last_key: None,
             home: std::env::var("HOME").unwrap_or_default(),
@@ -541,6 +637,31 @@ fn raw_key_name(key: &crossterm::event::KeyEvent) -> String {
     }
 }
 
+/// A character with neither Ctrl nor Alt held: text, not a chord.
+fn types_text(key: &KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(_))
+        && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
+fn is_ctrl_c(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+/// The key test's answer for an Option character: which chord it stands
+/// for, and whether scout takes it as that chord or as text.
+fn option_key_name(key: &KeyEvent, leader: Option<&str>) -> Option<String> {
+    let KeyCode::Char(c) = key.code else { return None };
+    let letter = option_letter(c).filter(|_| types_text(key))?;
+    Some(if c.is_alphabetic() {
+        format!(
+            "{c}, kept as text; for alt-{letter} press {} then {letter}",
+            leader.unwrap_or("tab")
+        )
+    } else {
+        format!("alt-{letter} (sent as {c})")
+    })
+}
+
 /// The chord grammar's name for a key event, or `None` for a key the
 /// grammar does not cover.
 fn chord_name(key: &crossterm::event::KeyEvent) -> Option<String> {
@@ -635,7 +756,14 @@ fn event_loop(
                 continue;
             }
         }
-        let Event::Key(key) = event::read()? else { continue };
+        let key = match event::read()? {
+            Event::Key(key) => key,
+            Event::Paste(text) => {
+                app.paste(&text);
+                continue;
+            }
+            _ => continue,
+        };
         // Repeat as well as Press: under the kitty protocol and Windows
         // conhost a held key reports Repeat, and dropping it killed
         // auto-repeat for arrows and backspace.
@@ -667,8 +795,13 @@ fn event_loop(
                 app.help = false;
             } else {
                 app.last_key = chord_name(&key);
-                app.last_unnamed =
-                    if app.last_key.is_none() { Some(raw_key_name(&key)) } else { None };
+                app.last_unnamed = if app.last_key.is_none() {
+                    let leader = app.config.keys.key_for(Operation::Leader);
+                    option_key_name(&key, leader)
+                        .or_else(|| Some(format!("not bindable: {}", raw_key_name(&key))))
+                } else {
+                    None
+                };
             }
             continue;
         }
@@ -709,7 +842,7 @@ fn event_loop(
                     app.action_query.pop();
                     app.menu = Some(0);
                 }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char(c) if types_text(&key) => {
                     app.action_query.push(c);
                     app.menu = Some(0);
                 }
@@ -717,6 +850,10 @@ fn event_loop(
             }
             continue;
         }
+
+        // Whatever this terminal does with Alt, settle here which chord
+        // was meant, so everything below sees one kind of event.
+        let Some(key) = app.read_alt(key) else { continue };
 
         // Actions claim their chord before any built-in handling. The
         // loader has already refused picker-owned chords
@@ -734,7 +871,11 @@ fn event_loop(
         }
 
         app.last_key = chord_name(&key);
-        app.last_unnamed = if app.last_key.is_none() { Some(raw_key_name(&key)) } else { None };
+        app.last_unnamed = if app.last_key.is_none() {
+            Some(format!("not bindable: {}", raw_key_name(&key)))
+        } else {
+            None
+        };
 
         // Session-only keys: the `[keys]` table. Re-index the last root, or
         // a pane operation when inside tmux. Esc during a re-index cancels
@@ -810,9 +951,11 @@ fn event_loop(
             // a query that begins with it is the discoverability case
             // this exists for, and `esc` closes it without losing state.
             KeyCode::Char('?') if app.query.is_empty() => app.help = true,
-            // A bracketed paste arrives as a run of Char events, so
-            // inserting at the caret handles pasting for free.
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => app.insert(c),
+            KeyCode::Char(c) if types_text(&key) => app.insert(c),
+            // An Alt chord nothing here binds: say so, never type it.
+            KeyCode::Char(_) if key.modifiers.contains(KeyModifiers::ALT) => {
+                app.notice = Some(app.unbound_notice());
+            }
             _ => {}
         }
     }
@@ -909,7 +1052,7 @@ fn draw(frame: &mut ratatui::Frame, app: &mut App<'_>) {
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(app.theme.chrome))
+            .border_style(Style::default().fg(app.theme.accent))
             .title(Span::styled(
                 if app.session { " scout: session " } else { " scout " },
                 Style::default().fg(app.theme.accent).add_modifier(Modifier::BOLD),
@@ -1246,15 +1389,14 @@ fn draw_action_pane(frame: &mut ratatui::Frame, app: &mut App<'_>, area: Rect) {
 /// The cheatsheet. Before it existed, `tab` was
 /// discoverable only by reading the README.
 fn draw_help(frame: &mut ratatui::Frame, app: &App<'_>) {
-    const ROWS: [(&str, &str); 9] = [
+    const ROWS: [(&str, &str); 8] = [
         ("type", "filter - results rank by name, then match, then frecency"),
-        ("left / right", "move the cursor inside the search text"),
-        ("home / end", "jump to the start or end of the search text"),
+        ("left / right", "move the cursor in the search text; home / end jump"),
         ("backspace", "delete before the cursor; del deletes under it"),
         ("up / down", "move the selection"),
         ("enter", "run the default action on the selection"),
         ("tab", "open the action pane - it filters, so type to narrow"),
-        ("?", "this help; while it is open, keys are named below"),
+        ("?", "this help; while it is open, keys are named on its edge"),
         ("esc", "close this, or quit"),
     ];
     let key = Style::default().fg(app.theme.accent).add_modifier(Modifier::BOLD);
@@ -1262,6 +1404,11 @@ fn draw_help(frame: &mut ratatui::Frame, app: &App<'_>) {
     let mut rows: Vec<(String, String)> =
         ROWS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     rows.push(("a".into(), "at a finding prompt: accept the findings and run".into()));
+    if !app.session {
+        if let Some(chord) = app.config.keys.key_for(Operation::Leader) {
+            rows.push((chord.to_string(), Operation::Leader.describe().to_string()));
+        }
+    }
     if app.session {
         // The `[keys]` table, in the user's own bindings. Pane operations
         // appear only inside tmux: outside it they would be promises the
@@ -1280,15 +1427,13 @@ fn draw_help(frame: &mut ratatui::Frame, app: &App<'_>) {
     }
     // What the terminal actually delivered for the last key, so a
     // binding that does not fire can be diagnosed without guessing. In
-    // every mode: action chords need it as much as pane keys do.
-    rows.push((
-        "last key".into(),
-        match (&app.last_key, &app.last_unnamed) {
-            (Some(name), _) => name.clone(),
-            (None, Some(raw)) => format!("not bindable: {raw}"),
-            (None, None) => "(none yet)".into(),
-        },
-    ));
+    // every mode: action chords need it as much as pane keys do. On the
+    // frame rather than in the list, so a short window cannot clip it.
+    let last_key = match (&app.last_key, &app.last_unnamed) {
+        (Some(name), _) => name.as_str(),
+        (None, Some(raw)) => raw.as_str(),
+        (None, None) => "(none yet)",
+    };
     let lines: Vec<Line> = rows
         .iter()
         .map(|(k, v)| {
@@ -1303,7 +1448,8 @@ fn draw_help(frame: &mut ratatui::Frame, app: &App<'_>) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(app.theme.chrome))
-        .title(Span::styled(" keys ", Style::default().fg(app.theme.chrome)));
+        .title(Span::styled(" keys ", Style::default().fg(app.theme.chrome)))
+        .title_bottom(Span::styled(format!(" last key: {} ", strip::clean(last_key)), key));
     let area = centered(frame.area(), 76, rows.len() as u16 + 2);
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(lines).block(block), area);
@@ -1457,6 +1603,18 @@ fn draw_footer(frame: &mut ratatui::Frame, app: &App<'_>, area: Rect) {
         spans.push(Span::styled(format!("  {}  ", glyph::SEPARATOR), label));
         spans.push(Span::styled("?", key));
         spans.push(Span::styled(" keys", label));
+    }
+    // Last and only whole, so a narrow window loses this hint first.
+    if let Some(chord) = app.config.keys.key_for(Operation::Leader) {
+        let hint = [
+            Span::styled(format!("  {}  ", glyph::SEPARATOR), label),
+            Span::styled(chord.to_string(), key),
+            Span::styled(" = alt", label),
+        ];
+        let columns = |spans: &[Span]| spans.iter().map(|s| str_columns(&s.content)).sum::<usize>();
+        if columns(&spans) + columns(&hint) <= area.width as usize {
+            spans.extend(hint);
+        }
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -1624,6 +1782,119 @@ mod tests {
         assert_eq!(raw_key_name(&enter), "enter with ctrl");
     }
 
+    /// A picker over an empty index with `query` typed.
+    fn bare_app<'a>(config: &'a Config, query: &str) -> App<'a> {
+        App {
+            config,
+            candidates: Vec::new(),
+            index_state: IndexState::Empty,
+            session: false,
+            in_tmux: false,
+            no_tmux_reason: None,
+            theme: Theme::for_session(false, Depth::True),
+            last_unnamed: None,
+            leader_armed: false,
+            reindex: None,
+            last_key: None,
+            home: String::new(),
+            matcher: crate::search::matcher::NucleoMatcher::new(),
+            query: query.to_string(),
+            caret: caret::count(query),
+            results: Vec::new(),
+            selected: 0,
+            menu: None,
+            action_query: String::new(),
+            capacity: 8,
+            help: false,
+            no_config_banner: false,
+            applicability: None,
+            marker_set: Vec::new(),
+            notice: None,
+            findings: Vec::new(),
+            findings_lookup: &|_| Vec::new(),
+            pending: None,
+        }
+    }
+
+    fn press(c: char, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), modifiers)
+    }
+
+    /// The built-in config with its Enter action moved to `chord`.
+    fn config_binding(chord: &str) -> Config {
+        let mut config = Config::builtin_only();
+        config.actions[0].keybinding = Some(chord.into());
+        config
+    }
+
+    /// The leader needs nothing from the terminal but a Ctrl letter: the
+    /// key after it is that key with Alt held, once.
+    #[test]
+    fn the_key_after_the_leader_counts_as_held_with_alt() {
+        let config = Config::builtin_only();
+        let mut app = bare_app(&config, "");
+        let leader = press('g', KeyModifiers::CONTROL);
+        for (key, chord) in [
+            (press('x', KeyModifiers::NONE), "alt-x"),
+            (KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), "alt-right"),
+            (KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT), "alt-shift-left"),
+        ] {
+            assert_eq!(app.read_alt(leader), None, "the leader itself is used up");
+            assert!(app.notice.is_some(), "and says what it waits for");
+            let read = app.read_alt(key).expect("the next key goes on");
+            assert_eq!(chord_name(&read).as_deref(), Some(chord));
+            assert_eq!(app.read_alt(key), Some(key), "only the next key");
+        }
+        // Esc and a second leader cancel; Ctrl-C still quits.
+        for cancel in [KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), leader] {
+            app.read_alt(leader);
+            assert_eq!(app.read_alt(cancel), None);
+            assert!(!app.leader_armed);
+        }
+        app.read_alt(leader);
+        let quit = press('c', KeyModifiers::CONTROL);
+        assert_eq!(app.read_alt(quit), Some(quit));
+    }
+
+    #[test]
+    fn an_action_on_the_leaders_key_keeps_it() {
+        let config = config_binding("ctrl-g");
+        let mut app = bare_app(&config, "");
+        let key = press('g', KeyModifiers::CONTROL);
+        assert_eq!(app.read_alt(key), Some(key));
+        assert!(!app.leader_armed);
+    }
+
+    /// A Mac terminal types a symbol for Option plus a letter. A symbol is
+    /// the chord; a character that is a letter in some language is text
+    /// even where its chord is bound, with a footer naming the leader.
+    #[test]
+    fn option_symbols_are_chords_and_option_letters_stay_text() {
+        let config = config_binding("alt-s");
+        let mut app = bare_app(&config, "");
+        let read = app.read_alt(press('\u{2248}', KeyModifiers::NONE)).unwrap();
+        assert_eq!(chord_name(&read).as_deref(), Some("alt-x"));
+
+        let sharp_s = press('\u{df}', KeyModifiers::NONE);
+        assert_eq!(app.read_alt(sharp_s), Some(sharp_s));
+        assert!(app.notice.take().is_some(), "alt-s is bound, so the leader is named");
+        let o_slash = press('\u{f8}', KeyModifiers::NONE);
+        assert_eq!(app.read_alt(o_slash), Some(o_slash));
+        assert!(app.notice.is_none(), "alt-o is not bound: plain typing, no comment");
+    }
+
+    /// Pasted text is never a key press: no Enter from a newline, no chord
+    /// from a symbol.
+    #[test]
+    fn a_paste_is_text_and_nothing_else() {
+        let config = Config::builtin_only();
+        let mut app = bare_app(&config, "ab");
+        app.caret = 1;
+        app.paste("x\u{2248}\r\n");
+        assert_eq!(app.query, "ax\u{2248}b");
+        assert_eq!(app.caret, 3);
+    }
+
     fn screen(width: u16, height: u16) -> Rect {
         Rect { x: 0, y: 0, width, height }
     }
@@ -1691,42 +1962,11 @@ mod tests {
     #[test]
     fn the_rendered_query_row_never_exceeds_the_field() {
         let config = Config::builtin_only();
-        let candidates: Vec<CandidateRow> = Vec::new();
-        let state = IndexState::Empty;
         for query in
             ["", "a", "abcdefghij", &"x".repeat(200), "日本語版プロジェクト", &"語".repeat(50)]
         {
             for width in [4usize, 8, 12, 20, 40, 100] {
-                let mut app = App {
-                    config: &config,
-                    candidates: candidates.clone(),
-                    index_state: state.clone(),
-                    session: false,
-                    in_tmux: false,
-                    no_tmux_reason: None,
-                    theme: Theme::for_session(false),
-                    last_unnamed: None,
-                    reindex: None,
-                    last_key: None,
-                    home: String::new(),
-                    matcher: crate::search::matcher::NucleoMatcher::new(),
-                    query: query.to_string(),
-                    caret: caret::count(query),
-                    results: Vec::new(),
-                    selected: 0,
-                    menu: None,
-                    action_query: String::new(),
-                    capacity: 8,
-                    help: false,
-                    no_config_banner: false,
-                    applicability: None,
-                    marker_set: Vec::new(),
-                    notice: None,
-                    findings: Vec::new(),
-                    findings_lookup: &|_| Vec::new(),
-                    pending: None,
-                };
-                app.caret = caret::count(query);
+                let app = bare_app(&config, query);
                 let spans = query_spans(&app, width);
                 let rendered: usize = spans.iter().map(|s| str_columns(&s.content)).sum();
                 assert!(
