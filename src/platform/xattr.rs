@@ -6,7 +6,8 @@
 //!
 //! `llistxattr` and `lgetxattr` are exported by glibc and by musl with the
 //! same signature on every Linux architecture; declaring them costs no
-//! crate. Non-Linux builds report "no ACL" and say so in the docs.
+//! crate. Non-Linux builds report "no ACL" for any path that exists, and
+//! say so in the docs.
 
 use std::io;
 use std::path::Path;
@@ -64,8 +65,9 @@ pub fn has_posix_acl(path: &Path) -> io::Result<bool> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = path;
-        Ok(false)
+        // No ACL support here, but a path that cannot be read is still an
+        // error: "no ACL" is a statement about a file that exists.
+        path.symlink_metadata().map(|_| false)
     }
 }
 

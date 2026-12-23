@@ -93,7 +93,8 @@ jobs:
 
   # The suite on a Mac. TMPDIR is set because macOS puts it behind a
   # symlink (/var -> /private/var), and the index stores resolved paths
-  # that the tests compare with the ones they made.
+  # that the tests compare with the ones they made. Everything runs even
+  # after a failure: nobody here has a Mac to find the next one on.
   test-macos:
     runs-on: macos-15
     timeout-minutes: 25
@@ -103,8 +104,9 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - run: |
           export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
-          cargo test --locked --all-targets
+          cargo test --locked --all-targets --no-fail-fast
       - run: cargo clippy --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
 
   macos:
     uses: ./.github/workflows/macos-build.yml
