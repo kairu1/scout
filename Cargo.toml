@@ -12,7 +12,7 @@ publish = false
 # with a longevity argument, not a Cargo.toml edit; see CLAUDE.md.
 
 [dependencies]
-rusqlite = { version = "0.40", features = ["bundled", "functions"] }
+rusqlite = { version = "0.41", features = ["bundled", "functions"] }
 tracing = "0.1"
 # env-filter: SCOUT_LOG runtime verbosity control. The feature's
 # transitives count against the ceiling the CI tripwire enforces.
