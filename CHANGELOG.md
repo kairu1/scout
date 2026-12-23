@@ -18,6 +18,8 @@
   a source checkout is judged too. It never was, despite the docs.
 
 ### Fixed
+- A key pressed at the moment the picker is resized acts at once. It could
+  wait, unseen, until the next key; opening a pane was enough to cause it.
 - A finding prompt ends when a re-index finishes. It used to lose its text
   and still take the next `a` as consent.
 - `install-release.sh` no longer deletes the rest of an rc file whose scout

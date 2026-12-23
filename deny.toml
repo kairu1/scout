@@ -45,6 +45,8 @@ allow = [
 #     clap_derive. Both are proc-macro BUILD dependencies and neither
 #     reaches the shipped artifact; holding clap back to unify a
 #     compile-time graph would be paying a real cost for a cosmetic one.
+#   thiserror, thiserror-impl — 1.x under filedescriptor, which crossterm's
+#     `use-dev-tty` input backend needs; 2.x under ratatui. Added 2026-12-23. The -impl half is build-only.
 #
 # Removed in the same review, because they had become single-version:
 # itertools and windows-sys. A skip entry that no longer describes a
@@ -54,6 +56,8 @@ multiple-versions = "deny"
 skip = [
     { crate = "hashbrown" },
     { crate = "syn" },
+    { crate = "thiserror" },
+    { crate = "thiserror-impl" },
 ]
 
 [advisories]

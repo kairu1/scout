@@ -133,6 +133,16 @@ fn readme_action_count_matches_the_reference_config() {
     );
 }
 
+/// The input backend is chosen by one word in `Cargo.toml`, and nothing else
+/// in the suite notices if it goes: the default backend loses a key pressed
+/// at the moment of a resize, about one in five when timed to collide.
+#[test]
+fn the_input_backend_is_the_one_that_keeps_a_key_pressed_during_a_resize() {
+    let cargo = include_str!("../Cargo.toml");
+    let line = cargo.lines().find(|l| l.starts_with("crossterm = ")).expect("a crossterm line");
+    assert!(line.contains("\"use-dev-tty\""), "{line}");
+}
+
 /// The Rust version is dual-encoded: `Cargo.toml` `rust-version` and
 /// `rust-toolchain.toml` `channel`. They must agree on the major.minor.
 #[test]

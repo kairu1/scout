@@ -21,7 +21,9 @@ ignore = "0.4"
 signal-hook = "0.3"
 nucleo-matcher = "0.3"
 clap = { version = "4", features = ["derive"] }
-crossterm = "0.29"
+# `use-dev-tty` selects the poll-based input backend. The default one loses a
+# key's wake-up when a resize arrives with it, and the key waits for the next.
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
 # ratatui 0.30 split into core/crossterm/macros crates, and its default
 # feature set (all-widgets, macros, underline-color, layout-cache) put
 # the transitive ceiling at 127 against a limit of 120. We use
@@ -29,7 +31,8 @@ crossterm = "0.29"
 # underline colours, and `layout-cache` (which costs `critical-section`)
 # buys nothing for three Layout splits per frame. Trimming features is
 # the correct answer to a ceiling breach; raising the ceiling is what
-# you do only when trimming has failed. Result: 119.
+# you do only when trimming has failed. Result: 119,
+# and 120 with the input backend above.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"

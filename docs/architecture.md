@@ -115,5 +115,5 @@ on push and weekly, fewer than 150 shipped-target crates, the 100k-path
 walk under 30 s as its own release-profile job, musl builds for x86_64
 and aarch64, the suite and release builds on macOS, the ACL positive case with `setfacl` installed, the tmux
 story on a private server, a timeout on every job. Adding a crate is a
-recorded decision with a longevity argument; the current graph has 119
+recorded decision with a longevity argument; the current graph has 120
 crates and scout adds no crate for recon, sessions or tmux.
