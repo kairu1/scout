@@ -10,7 +10,9 @@ use scout::Error;
 
 const REFERENCE_CONFIG: &str = include_str!("../examples/config.toml");
 const RELEASE_INSTALLER: &str = include_str!("../install-release.sh");
+const SOURCE_INSTALLER: &str = include_str!("../install.sh");
 const MUSL_WORKFLOW: &str = include_str!("../.github/workflows/musl-build.yml");
+const MACOS_WORKFLOW: &str = include_str!("../.github/workflows/macos-build.yml");
 const WRAPPER: &str = include_str!("../shell/scout.bash");
 const README: &str = include_str!("../README.md");
 
@@ -418,21 +420,25 @@ fn placeholders_match_the_docs() {
 }
 
 /// The release installer's twins: the tarball members it installs are
-/// the ones the workflow packages, its target triples are the workflow's
-/// matrix (and the README names both), the README's bootstrap URL is
+/// the ones both build workflows package, its target triples are their
+/// matrices (and the README names each), the README's bootstrap URL is
 /// the script's own repo, its install paths are the ones the README
 /// states, and every `SCOUT_*` knob it reads is in its header comment.
 #[test]
 fn the_release_installer_matches_the_workflow_and_the_readme() {
     // Members: the workflow's `cp ... "$name/"` lines.
-    let packaged: Vec<&str> = MUSL_WORKFLOW
-        .lines()
-        .map(str::trim)
-        .filter(|l| l.starts_with("cp ") && l.ends_with("\"$name/\""))
-        .flat_map(|l| l.trim_start_matches("cp ").split_whitespace())
-        .filter(|w| *w != "\"$name/\"")
-        .map(|w| w.rsplit('/').next().unwrap())
-        .collect();
+    fn members(workflow: &str) -> Vec<&str> {
+        workflow
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("cp ") && l.ends_with("\"$name/\""))
+            .flat_map(|l| l.trim_start_matches("cp ").split_whitespace())
+            .filter(|w| *w != "\"$name/\"")
+            .map(|w| w.rsplit('/').next().unwrap())
+            .collect()
+    }
+    let packaged = members(MUSL_WORKFLOW);
+    assert_eq!(members(MACOS_WORKFLOW), packaged, "both workflows package the same members");
     assert!(packaged.contains(&"scout") && packaged.contains(&"scout.bash"), "{packaged:?}");
     let installed: Vec<&str> = RELEASE_INSTALLER
         .lines()
@@ -455,15 +461,37 @@ fn the_release_installer_matches_the_workflow_and_the_readme() {
     for member in &installed {
         assert!(preflight.contains(member), "`{member}` is installed but not preflighted");
     }
-    // Targets: the workflow matrix vs the script's case arms and README.
-    let targets: Vec<&str> =
-        MUSL_WORKFLOW.lines().filter_map(|l| l.trim().strip_prefix("target: ")).collect();
-    assert_eq!(targets.len(), 2, "{targets:?}");
-    for t in &targets {
-        assert!(RELEASE_INSTALLER.contains(&format!("target={t}")), "installer case arm for {t}");
-        let arch = t.split('-').next().unwrap();
-        assert!(README.contains(arch), "README names {arch}");
+    // Targets: the workflow matrices vs the script's case arms, both
+    // ways, and the README's platform sentence.
+    let mut built: Vec<&str> = [MUSL_WORKFLOW, MACOS_WORKFLOW]
+        .iter()
+        .flat_map(|w| w.lines().filter_map(|l| l.trim().strip_prefix("target: ")))
+        .collect();
+    let mut offered: Vec<&str> = RELEASE_INSTALLER
+        .lines()
+        .filter_map(|l| l.split_once(") target="))
+        .map(|(_, t)| t.trim_end_matches(";;").trim())
+        .collect();
+    built.sort_unstable();
+    offered.sort_unstable();
+    assert_eq!(built.len(), 4, "{built:?}");
+    assert_eq!(offered, built, "the installer offers exactly what the workflows build");
+    for platform in ["Linux", "macOS", "x86_64", "aarch64", "Apple Silicon", "Intel"] {
+        assert!(README.contains(platform), "README names {platform}");
     }
+    // The release waits for every build workflow it calls.
+    let release = include_str!("../.github/workflows/release.yml");
+    for workflow in ["musl-build.yml", "macos-build.yml"] {
+        assert!(release.contains(workflow), "release.yml builds with {workflow}");
+    }
+    assert!(release.contains("needs: [build, build-macos]"), "publish waits for both");
+    // The rc file each installer picks is the same choice.
+    fn rc_choice(script: &str) -> &str {
+        let from = script.find("default_rc=").expect("an rc choice");
+        let len = script[from..].find("\nfi\n").expect("the choice ends");
+        &script[from..from + len]
+    }
+    assert_eq!(rc_choice(SOURCE_INSTALLER), rc_choice(RELEASE_INSTALLER));
     // Repo: the README's bootstrap URL is the script's default repo.
     let repo = RELEASE_INSTALLER
         .lines()

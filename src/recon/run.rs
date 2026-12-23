@@ -94,7 +94,7 @@ const RC_SCAN_CAP: usize = 256 * 1024;
 
 /// The shell rc files a wrapper is sourced from, relative to `home`.
 pub fn rc_files(home: &Path) -> Vec<std::path::PathBuf> {
-    [".bashrc", ".bash_profile", ".zshrc", ".profile", ".config/fish/config.fish"]
+    [".bashrc", ".bash_profile", ".bash_login", ".zshrc", ".profile", ".config/fish/config.fish"]
         .iter()
         .map(|name| home.join(name))
         .collect()

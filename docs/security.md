@@ -123,10 +123,12 @@ finding without `--hidden`; such rows never appear in the picker.
 Installing from a release (`install-release.sh`) downloads the tarball
 and the checksum file published beside it and refuses on mismatch; that
 proves the download is the one the release job produced, not who
-produced it (releases are not signed). It then refuses a tarball missing
+produced it (releases are not signed; the macOS binaries are not
+notarised either). It then refuses a tarball missing
 a file or whose binary does not report the requested version, installs
 the binary, snippet and reference config to `$PREFIX`, and appends the
-marked block to one rc file once (rewriting it only if it sources an
+marked block to one rc file once, on macOS with a PATH entry for the
+binary (rewriting it only if it sources an
 older location). It never writes a config into the discovery chain and
 never touches the data, state or config directories.
 
@@ -134,7 +136,8 @@ Recon also reports on scout's own files: a config others can edit, a trust
 store or index wider than 0600, a shell wrapper others can edit (beside
 the binary, in its source checkout, in the release installer's
 `share/scout-dist`, or under the config directory), and the
-shell rc files (`~/.bashrc`, `~/.bash_profile`, `~/.zshrc`, `~/.profile`,
+shell rc files (`~/.bashrc`, `~/.bash_profile`, `~/.bash_login`,
+`~/.zshrc`, `~/.profile`,
 `~/.config/fish/config.fish`): one that others can edit is a finding on
 its own, and the one holding the installer's marker line is named with
 its line number; nothing else in it is read or reported.

@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
-# scout release installer: fetch a musl release tarball from GitHub,
-# verify it against the checksum published beside it, install the binary
+# scout release installer: fetch the release tarball for this
+# machine (Linux or macOS, x86_64 or arm64) from GitHub, verify it against the checksum published beside it, install the binary
 # and the shell snippet, and add the shell integration once. The same
 # command installs and updates. Deliberately NEVER writes a config into
 # the discovery chain: the trust prompt must see your first config, and
@@ -13,7 +13,8 @@
 # Environment: PREFIX (default ~/.local; the binary goes to $PREFIX/bin,
 # the snippet and reference config to $PREFIX/share/scout-dist, apart
 # from scout's own data dir), SCOUT_RC (rc file to add the integration
-# to; default ~/.bashrc), SCOUT_NO_RC (set to any value: touch no rc
+# to; default ~/.bashrc, on macOS ~/.zshrc or, for a bash user,
+# the login file bash reads), SCOUT_NO_RC (set to any value: touch no rc
 # file), SCOUT_REPO (owner/name), SCOUT_RELEASE_BASE (download base URL,
 # for mirrors and tests).
 set -eu
@@ -26,14 +27,28 @@ base="${SCOUT_RELEASE_BASE:-https://github.com/$repo/releases/download}"
 prefix="${PREFIX:-$HOME/.local}"
 bindir="$prefix/bin"
 sharedir="$prefix/share/scout-dist"
-rc="${SCOUT_RC:-$HOME/.bashrc}"
+# The rc file a new terminal reads. macOS starts zsh, or bash as a login
+# shell: that skips ~/.bashrc and reads only the first of three files, so
+# creating an earlier one would hide the user's own.
+default_rc="$HOME/.bashrc"
+if [ "$(uname -s)" = "Darwin" ]; then
+    default_rc="$HOME/.zshrc"
+    case "${SHELL:-}" in */bash)
+        default_rc="$HOME/.bash_profile"
+        for f in .bash_profile .bash_login .profile; do
+            if [ -e "$HOME/$f" ]; then default_rc="$HOME/$f"; break; fi
+        done ;;
+    esac
+fi
+rc="${SCOUT_RC:-$default_rc}"
 marker='# >>> scout shell integration >>>'
 marker_end='# <<< scout shell integration <<<'
 
 for tool in curl tar; do
     command -v "$tool" >/dev/null 2>&1 || fail "$tool not found"
 done
-if command -v sha256sum >/dev/null 2>&1; then
+# A Mac may have a sha256sum of another lineage; its shasum is the known one.
+if [ "$(uname -s)" != "Darwin" ] && command -v sha256sum >/dev/null 2>&1; then
     checksum="sha256sum -c"
 elif command -v shasum >/dev/null 2>&1; then
     checksum="shasum -a 256 -c"
@@ -47,11 +62,12 @@ fetch() {
     curl -fsSL --proto '=https,file' --proto-redir '=https' --max-redirs 5 --max-time 300 "$@"
 }
 
-[ "$(uname -s)" = "Linux" ] || fail "release tarballs are Linux (musl) only; use install.sh to build from source"
-case "$(uname -m)" in
-    x86_64) target=x86_64-unknown-linux-musl ;;
-    aarch64|arm64) target=aarch64-unknown-linux-musl ;;
-    *) fail "no release for this machine ($(uname -m)); use install.sh to build from source" ;;
+case "$(uname -s) $(uname -m)" in
+    "Linux x86_64") target=x86_64-unknown-linux-musl ;;
+    "Linux aarch64"|"Linux arm64") target=aarch64-unknown-linux-musl ;;
+    "Darwin x86_64") target=x86_64-apple-darwin ;;
+    "Darwin arm64") target=aarch64-apple-darwin ;;
+    *) fail "no release for this machine ($(uname -s) $(uname -m)); use install.sh to build from source" ;;
 esac
 
 # Version: the argument, else the latest release tag.
@@ -115,6 +131,17 @@ echo "reference config: $sharedir/config.toml (yours, if any, is untouched)"
 # block that sources an older location is rewritten to this one.
 if [ -z "${SCOUT_NO_RC:-}" ]; then
     source_line="source \"$sharedir/scout.bash\""
+    # No macOS shell has ~/.local/bin on its PATH, and the function in the
+    # snippet needs to find the binary; most Linux distributions add it.
+    path_line=""
+    if [ "$(uname -s)" = "Darwin" ]; then
+        path_line="case \":\$PATH:\" in *\":$bindir:\"*) ;; *) export PATH=\"$bindir:\$PATH\" ;; esac"
+    fi
+    rc_block() {
+        printf '\n%s\n' "$marker"
+        if [ -n "$path_line" ]; then printf '%s\n' "$path_line"; fi
+        printf '%s\n%s\n' "$source_line" "$marker_end"
+    }
     if [ -e "$rc" ] && [ ! -r "$rc" ]; then
         fail "$rc exists but is not readable; fix its mode or set SCOUT_RC"
     fi
@@ -125,18 +152,18 @@ if [ -z "${SCOUT_NO_RC:-}" ]; then
             awk -v m="$marker" -v e="$marker_end" '$0 == m { skip = 1 } !skip { print } $0 == e { skip = 0 }' "$rc" > "$tmp/rc" \
                 || fail "could not rewrite $rc"
             cat "$tmp/rc" > "$rc"
-            printf '\n%s\n%s\n%s\n' "$marker" "$source_line" "$marker_end" >> "$rc"
+            rc_block >> "$rc"
             echo "shell integration: updated in $rc (it sourced an older location)"
         fi
     else
-        printf '\n%s\n%s\n%s\n' "$marker" "$source_line" "$marker_end" >> "$rc"
+        rc_block >> "$rc"
         echo "shell integration: added to $rc (open a new shell, or: source $rc)"
     fi
 fi
 
 case ":$PATH:" in
     *":$bindir:"*) ;;
-    *) echo "note: $bindir is not on your PATH; add: export PATH=\"$bindir:\$PATH\"" ;;
+    *) [ -n "${path_line:-}" ] || echo "note: $bindir is not on your PATH; add: export PATH=\"$bindir:\$PATH\"" ;;
 esac
 
 if [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/scout/config.toml" ]; then

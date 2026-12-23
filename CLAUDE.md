@@ -80,7 +80,8 @@ change to `examples/config.toml` or to the canonical projection is a
 deliberate edit to that literal, and a projection change also bumps the
 header in `src/config/canonical.rs` so every user re-approves once.
 
-The musl cross-compile smoke for x86_64 and aarch64 runs in CI. Every
+The musl cross-compile smoke for x86_64 and aarch64, and the suite and
+release builds on macOS (Apple Silicon and Intel), run in CI. Every
 CI job carries `timeout-minutes`.
 
 ## Working method

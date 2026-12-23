@@ -1,0 +1,69 @@
+# Reusable macOS build, the twin of musl-build.yml: single source for the
+# CI smoke and the release build. Each target builds on its own kind of
+# Mac, so the binary that ships has run where it was built and the pinned
+# toolchain needs no extra target. The binaries link the system libraries
+# (macOS has no static libc); MACOSX_DEPLOYMENT_TARGET is the oldest
+# release they load on.
+name: macos-build
+on:
+  workflow_call:
+    inputs:
+      upload:
+        description: package + emit artifacts for the release job
+        type: boolean
+        default: false
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: signature, linkage and first-run sanity
+        run: |
+          bin="target/${{ matrix.target }}/release/scout"
+          # Apple Silicon refuses to start an unsigned binary; the linker
+          # signs it ad hoc.
+          if [ "${{ matrix.target }}" = aarch64-apple-darwin ]; then codesign --verify "$bin"; fi
+          # Only libraries every Mac has: nothing from Homebrew.
+          if otool -L "$bin" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/)'; then
+            echo "links a library a clean Mac does not have"; exit 1
+          fi
+          "$bin" --version
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME/tree/alpha"
+          "$bin" index "$HOME/tree"
+          "$bin" query alpha | grep -q alpha
+      - name: package
+        if: inputs.upload
+        env:
+          COPYFILE_DISABLE: "1" # no AppleDouble members in the tarball
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          name="scout-${version}-${{ matrix.target }}"
+          mkdir "$name"
+          cp target/${{ matrix.target }}/release/scout "$name/"
+          cp README.md shell/scout.bash examples/config.toml "$name/"
+          tar czf "$name.tar.gz" "$name"
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.upload
+        with:
+          name: scout-${{ matrix.target }}
+          path: |
+            scout-*.tar.gz
+            scout-*.tar.gz.sha256

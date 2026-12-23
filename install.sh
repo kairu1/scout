@@ -11,6 +11,19 @@ set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 prefix="${PREFIX:-$HOME/.local}"
 bindir="$prefix/bin"
+# The rc file a new terminal reads. macOS starts zsh, or bash as a login
+# shell: that skips ~/.bashrc and reads only the first of three files, so
+# creating an earlier one would hide the user's own.
+default_rc="$HOME/.bashrc"
+if [ "$(uname -s)" = "Darwin" ]; then
+    default_rc="$HOME/.zshrc"
+    case "${SHELL:-}" in */bash)
+        default_rc="$HOME/.bash_profile"
+        for f in .bash_profile .bash_login .profile; do
+            if [ -e "$HOME/$f" ]; then default_rc="$HOME/$f"; break; fi
+        done ;;
+    esac
+fi
 
 command -v cargo >/dev/null 2>&1 || {
     echo "install.sh: cargo not found — install Rust via https://rustup.rs first" >&2
@@ -26,7 +39,7 @@ echo "installed: $bindir/scout ($("$bindir/scout" --version))"
 
 case ":$PATH:" in
     *":$bindir:"*) ;;
-    *) echo "note: $bindir is not on your PATH" ;;
+    *) echo "note: $bindir is not on your PATH; add to $default_rc: export PATH=\"$bindir:\$PATH\"" ;;
 esac
 
 cat <<MSG
@@ -34,7 +47,7 @@ cat <<MSG
 next steps:
   1. shell integration (makes Enter cd your shell); the marker lines let
      \`scout recon\` report which rc file sources it:
-       printf '\\n# >>> scout shell integration >>>\\nsource "%s"\\n# <<< scout shell integration <<<\\n' '$here/shell/scout.bash' >> ~/.bashrc
+       printf '\\n# >>> scout shell integration >>>\\nsource "%s"\\n# <<< scout shell integration <<<\\n' '$here/shell/scout.bash' >> '$default_rc'
   2. config (optional; built-in defaults work without one):
        mkdir -p ~/.config/scout
        cp $here/examples/config.toml ~/.config/scout/config.toml

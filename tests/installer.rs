@@ -3,7 +3,7 @@
 //! a stale rc block, and refuses a bad checksum, a mis-versioned or
 //! incomplete tarball, and a missing release. Then `scout recon`, run
 //! from the installed layout, sees the installed wrapper. Needs `curl`
-//! (with the file protocol), `tar` and `sha256sum` on PATH, the
+//! (with the file protocol), `tar` and `sha256sum` or `shasum` on PATH, the
 //! installer's own requirements; skipped otherwise.
 
 use std::fs;
@@ -17,7 +17,7 @@ fn have(tool: &str) -> bool {
 
 fn curl_reads_files() -> bool {
     Command::new("curl")
-        .args(["-fsSL", "file:///dev/null"])
+        .args(["-fsSL", concat!("file://", env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -36,8 +36,9 @@ impl Drop for Sandbox {
 }
 
 impl Sandbox {
-    fn new() -> Sandbox {
-        let dir = std::env::temp_dir().join(format!("scout-installer-{}", std::process::id()));
+    fn new(tag: &str) -> Sandbox {
+        let dir =
+            std::env::temp_dir().join(format!("scout-installer-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         for sub in ["home", "prefix", "dist", "tree/alpha"] {
             fs::create_dir_all(dir.join(sub)).unwrap();
@@ -53,7 +54,17 @@ impl Sandbox {
     /// `dist/v<version>/`, with `payload` as the `scout` member. A
     /// `skip` member is left out to fake a broken release.
     fn release(&self, version: &str, payload: Payload, skip: Option<&str>) -> String {
-        let name = format!("scout-{version}-{}", target());
+        self.release_for(target(), version, payload, skip)
+    }
+
+    fn release_for(
+        &self,
+        target: &str,
+        version: &str,
+        payload: Payload,
+        skip: Option<&str>,
+    ) -> String {
+        let name = format!("scout-{version}-{target}");
         let release = self.path("dist").join(format!("v{version}"));
         let stage = release.join(&name);
         fs::create_dir_all(&stage).unwrap();
@@ -83,7 +94,9 @@ impl Sandbox {
             .status()
             .unwrap()
             .success());
-        let sum = Command::new("sha256sum")
+        let (tool, args) = checksum_tool().expect("checked by the caller");
+        let sum = Command::new(tool)
+            .args(args)
             .current_dir(&release)
             .arg(format!("{name}.tar.gz"))
             .output()
@@ -108,6 +121,29 @@ impl Sandbox {
             .unwrap()
     }
 
+    /// Run the installer as another machine would: a `uname` first on
+    /// PATH answers for it, and the script picks its own rc file.
+    fn run_as(&self, os: &str, arch: &str, shell: &str, version: &str) -> Output {
+        let shims = self.path("shims");
+        fs::create_dir_all(&shims).unwrap();
+        let uname = shims.join("uname");
+        fs::write(&uname, format!("#!/bin/sh\n[ \"$1\" = -m ] && echo {arch} || echo {os}\n"))
+            .unwrap();
+        fs::set_permissions(&uname, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var("PATH").unwrap_or_default();
+        Command::new("sh")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("install-release.sh"))
+            .arg(version)
+            .env_clear()
+            .env("PATH", format!("{}:{path}", shims.display()))
+            .env("HOME", self.path("home"))
+            .env("PREFIX", self.path("prefix"))
+            .env("SHELL", shell)
+            .env("SCOUT_RELEASE_BASE", format!("file://{}", self.path("dist").display()))
+            .output()
+            .unwrap()
+    }
+
     fn rc(&self) -> String {
         fs::read_to_string(self.path("home/.bashrc")).unwrap()
     }
@@ -124,11 +160,32 @@ enum Payload {
 }
 
 fn target() -> &'static str {
-    if cfg!(target_arch = "aarch64") {
-        "aarch64-unknown-linux-musl"
-    } else {
-        "x86_64-unknown-linux-musl"
+    match (cfg!(target_os = "macos"), cfg!(target_arch = "aarch64")) {
+        (true, true) => "aarch64-apple-darwin",
+        (true, false) => "x86_64-apple-darwin",
+        (false, true) => "aarch64-unknown-linux-musl",
+        (false, false) => "x86_64-unknown-linux-musl",
     }
+}
+
+/// The tool that writes a checksum file, as the release workflows do.
+fn checksum_tool() -> Option<(&'static str, &'static [&'static str])> {
+    if have("sha256sum") {
+        Some(("sha256sum", &[]))
+    } else if have("shasum") {
+        Some(("shasum", &["-a", "256"]))
+    } else {
+        None
+    }
+}
+
+fn can_run() -> bool {
+    let ok = have("curl") && have("tar") && checksum_tool().is_some() && curl_reads_files();
+    if !ok {
+        assert!(std::env::var_os("CI").is_none(), "CI must run this test, not skip it");
+        eprintln!("curl (with file://), tar or a sha256 tool missing; skipping");
+    }
+    ok
 }
 
 fn text(out: &Output) -> String {
@@ -141,11 +198,10 @@ fn mode(path: &Path) -> u32 {
 
 #[test]
 fn installs_updates_in_place_and_refuses_what_it_cannot_trust() {
-    if !(have("curl") && have("tar") && have("sha256sum") && curl_reads_files()) {
-        eprintln!("curl (with file://), tar or sha256sum missing; skipping");
+    if !can_run() {
         return;
     }
-    let sb = Sandbox::new();
+    let sb = Sandbox::new("local");
     let marker = scout::recon::checks::WRAPPER_MARKER;
     let end = scout::recon::checks::WRAPPER_MARKER_END;
     let wrapper = sb.path("prefix/share/scout-dist/scout.bash");
@@ -271,4 +327,71 @@ fn installs_updates_in_place_and_refuses_what_it_cannot_trust() {
         !report.contains("own-state-mode"),
         "the install must not widen scout's own dirs:\n{report}"
     );
+}
+
+/// Each machine gets its own tarball, and on a Mac the block goes to the
+/// rc file a new terminal reads and puts the binary on PATH, which no
+/// macOS shell does for `~/.local/bin`.
+#[test]
+fn each_machine_gets_its_own_build_and_a_mac_gets_a_working_shell() {
+    if !can_run() {
+        return;
+    }
+    let end = scout::recon::checks::WRAPPER_MARKER_END;
+    for (os, arch, shell, target, rc_name) in [
+        ("Darwin", "arm64", "/bin/zsh", "aarch64-apple-darwin", ".zshrc"),
+        ("Darwin", "x86_64", "/bin/bash", "x86_64-apple-darwin", ".bash_profile"),
+        ("Linux", "x86_64", "/bin/zsh", "x86_64-unknown-linux-musl", ".bashrc"),
+        ("Linux", "aarch64", "/bin/bash", "aarch64-unknown-linux-musl", ".bashrc"),
+    ] {
+        let sb = Sandbox::new(&format!("{os}-{arch}"));
+        sb.release_for(target, "9.9.9", Payload::Reports("9.9.9"), None);
+        let out = sb.run_as(os, arch, shell, "9.9.9");
+        assert!(out.status.success(), "{os} {arch}: {}", text(&out));
+        let rcs: Vec<_> = fs::read_dir(sb.path("home"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(rcs, [rc_name], "{os} {arch}: one rc file is touched");
+        let rc = sb.path("home").join(rc_name);
+
+        // A shell that reads the rc file finds the binary, or not.
+        let found = Command::new("bash")
+            .args(["--norc", "--noprofile", "-c", "source \"$0\" && type -P scout"])
+            .arg(&rc)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        let bin = sb.path("prefix/bin/scout");
+        let mac = os == "Darwin";
+        assert_eq!(text(&found).trim() == bin.to_str().unwrap(), mac, "{os}: {}", text(&found));
+        assert_eq!(text(&out).contains("is not on your PATH"), !mac, "{}", text(&out));
+
+        // An update leaves the block alone; a stale one is rewritten whole.
+        let before = fs::read_to_string(&rc).unwrap();
+        assert!(sb.run_as(os, arch, shell, "9.9.9").status.success());
+        assert_eq!(fs::read_to_string(&rc).unwrap(), before);
+        fs::write(&rc, before.replace("scout-dist", "old-place")).unwrap();
+        assert!(sb.run_as(os, arch, shell, "9.9.9").status.success());
+        let after = fs::read_to_string(&rc).unwrap();
+        assert_eq!(after.matches(end).count(), 1, "{after}");
+        assert_eq!(after.trim(), before.trim(), "{os}: the rewritten block is the whole block");
+    }
+
+    // Bash reads only the first of its login files: an existing one gets
+    // the block, and none is created in front of it.
+    let sb = Sandbox::new("profile");
+    fs::write(sb.path("home/.profile"), "export X=1\n").unwrap();
+    sb.release_for("aarch64-apple-darwin", "9.9.9", Payload::Reports("9.9.9"), None);
+    let out = sb.run_as("Darwin", "arm64", "/bin/bash", "9.9.9");
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!sb.path("home/.bash_profile").exists());
+    let profile = fs::read_to_string(sb.path("home/.profile")).unwrap();
+    assert!(profile.starts_with("export X=1\n") && profile.contains(end), "{profile}");
+
+    let sb = Sandbox::new("unknown");
+    let out = sb.run_as("FreeBSD", "amd64", "/bin/sh", "9.9.9");
+    assert!(!out.status.success());
+    assert!(text(&out).contains("no release for this machine (FreeBSD amd64)"), "{}", text(&out));
 }

@@ -1,6 +1,7 @@
 # CI tripwires: tests + clippy, cargo-audit and cargo-deny as hard
-# failures, the transitive ceiling (shipped-target reading), and the musl
-# cross-compile smoke (reusable musl-build.yml) for both arches.
+# failures, the transitive ceiling (shipped-target reading), the musl
+# cross-compile smoke (reusable musl-build.yml) for both arches, and the
+# suite and release build on macOS (reusable macos-build.yml).
 # Third-party actions are pinned to commit SHAs (supply-chain posture).
 # Every job carries timeout-minutes: a test that spawned a real editor
 # once blocked on stdin and ran to GitHub's six-hour default before
@@ -89,3 +90,21 @@ jobs:
 
   musl:
     uses: ./.github/workflows/musl-build.yml
+
+  # The suite on a Mac. TMPDIR is set because macOS puts it behind a
+  # symlink (/var -> /private/var), and the index stores resolved paths
+  # that the tests compare with the ones they made.
+  test-macos:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable (toolchain file pins the version)
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - run: |
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          cargo test --locked --all-targets
+      - run: cargo clippy --all-targets -- -D warnings
+
+  macos:
+    uses: ./.github/workflows/macos-build.yml

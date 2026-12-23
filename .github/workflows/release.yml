@@ -1,7 +1,8 @@
 # Release machinery. Publishing is the user's act: pushing a v* tag is
-# the approval signal. The build reuses musl-build.yml (single
-# source with CI), then a fan-in job attaches the artifacts once — no
-# per-arch race to create the release. Actions pinned to commit SHAs.
+# the approval signal. The builds reuse musl-build.yml and
+# macos-build.yml (single source with CI), then a fan-in job attaches the
+# artifacts once — no per-arch race to create the release. Actions pinned
+# to commit SHAs.
 name: release
 on:
   push:
@@ -30,8 +31,14 @@ jobs:
     with:
       upload: true
 
+  build-macos:
+    needs: guard
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      upload: true
+
   publish:
-    needs: build
+    needs: [build, build-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

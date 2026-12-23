@@ -13,7 +13,8 @@ dotfiles.
 
 ## Install
 
-From a release (Linux x86_64 or aarch64, static musl binary, no build):
+From a release, no build. Linux x86_64 or aarch64 (a static musl binary),
+macOS 11 or later on Apple Silicon or Intel:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/kairu1/scout/main/install-release.sh | sh
@@ -24,22 +25,25 @@ published beside it (integrity of the download, not a signature: both
 come from the release), refuses a tarball that is missing a file or
 whose binary does not report the requested version, installs the binary
 to `~/.local/bin`, the shell snippet and reference config to
-`~/.local/share/scout-dist`, and adds the shell integration to
-`~/.bashrc` once. Updating is the same command: it replaces the binary
-and snippet, rewrites the rc block only if it sources an older location,
-and never writes or replaces your config. `sh -s -- 0.4.3` pins a
-version, `PREFIX=/opt/tools` moves the install, `SCOUT_RC=~/.zshrc`
-picks the rc file, `SCOUT_NO_RC` set to anything leaves every rc file
-alone. Read the script first if piping to `sh` is not your habit:
+`~/.local/share/scout-dist`, and adds the shell integration once, to
+`~/.bashrc`, or on macOS to `~/.zshrc` (for a bash user, the login file
+bash reads), where it also puts `~/.local/bin` on your PATH.
+
+Updating is the same command: it replaces the binary and snippet,
+rewrites the rc block only if it sources an older location, and never
+writes or replaces your config. `sh -s -- 0.4.3` pins a version,
+`PREFIX=/opt/tools` moves the install, `SCOUT_RC=~/.zshrc` picks another
+rc file, `SCOUT_NO_RC` set to anything leaves every rc file alone. Read the script first if piping to `sh` is not your habit:
 `curl -fsSLO …/install-release.sh && sh install-release.sh`.
 
-From source:
+From source (a Rust toolchain and a C compiler; on macOS,
+`xcode-select --install` gives the compiler):
 
 ```sh
 git clone <this-repo> && cd scout
 ./install.sh                                       # builds, installs to ~/.local/bin
 printf '\n# >>> scout shell integration >>>\nsource "%s"\n# <<< scout shell integration <<<\n' \
-  "$PWD/shell/scout.bash" >> ~/.bashrc              # guarded eval wrapper, marked so recon can find it
+  "$PWD/shell/scout.bash" >> ~/.bashrc              # ~/.zshrc on macOS; guarded eval wrapper, marked so recon can find it
 ```
 
 Then index a tree and run the picker:

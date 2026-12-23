@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.7
+
+### Added
+- macOS releases, Apple Silicon and Intel (macOS 11 or later).
+  `install-release.sh` picks the build for the machine, and on a Mac adds
+  the shell integration to `~/.zshrc` (for a bash user, the login file
+  bash reads) together with the PATH entry macOS does not have.
+- CI runs the suite and the release build on macOS.
+- Recon looks for the shell integration in `~/.bash_login` too.
+
 ## 0.4.6
 
 ### Security
