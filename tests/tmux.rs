@@ -79,8 +79,11 @@ fn split_at_a_semicolon_directory_runs_a_command_and_closes() {
     tmux.opened.push(pane.clone());
 
     // The command ran in the semicolon directory (the escape held).
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    let written = std::fs::read_to_string(dir.join("out.txt")).expect("pane-run ran the command");
+    let written = wait_for(
+        "pane-run to run the command",
+        || format!("{dir:?}"),
+        || std::fs::read_to_string(dir.join("out.txt")).ok().filter(|text| text.ends_with('\n')),
+    );
     assert_eq!(Path::new(written.trim()), dir.as_path());
 
     let close = tmux.argv(Operation::ClosePane, None, None).unwrap();
@@ -277,6 +280,18 @@ impl World {
         self.tmux_ok(&["list-panes", "-s", "-t", "=scout", "-F", "#{pane_id}"]).lines().count()
     }
 
+    /// Wait for a pane whose directory contains `part`. tmux counts a pane
+    /// before the process in it has changed directory, so for a moment the
+    /// pane reports the directory the server was started in.
+    fn wait_for_pane_in(&self, run: &PtyRun, part: &str) {
+        let list = ["list-panes", "-s", "-t", "=scout", "-F", "#{pane_current_path}"];
+        wait_for(
+            &format!("a pane in {part}"),
+            || format!("panes are in:\n{}{}", self.tmux_ok(&list), self.diagnose(run)),
+            || self.tmux_ok(&list).contains(part).then_some(()),
+        );
+    }
+
     fn screen(&self, pane: &str) -> String {
         self.tmux_ok(&["capture-pane", "-p", "-t", pane])
     }
@@ -375,14 +390,16 @@ fn a_session_outside_tmux_lands_in_a_picker_with_panes_and_returns_the_cd() {
     //    hostile directory name opens as a directory, nothing more.
     world.send_text(&picker, "hostile");
     wait_for(
-        "the hostile row to rank first",
+        "the hostile row alone",
         || world.diagnose(&run),
-        || world.screen(&picker).contains("hostile").then_some(()),
+        || {
+            let screen = world.screen(&picker);
+            (screen.contains("touch PWNED") && !screen.contains("alpha")).then_some(())
+        },
     );
     world.send(&picker, &["M-Right"]);
     wait_for("the split", || world.diagnose(&run), || (world.pane_count() == 2).then_some(()));
-    let paths = world.tmux_ok(&["list-panes", "-s", "-t", "=scout", "-F", "#{pane_current_path}"]);
-    assert!(paths.contains("hostile #(touch PWNED);"), "the pane opened in the directory: {paths}");
+    world.wait_for_pane_in(&run, "hostile #(touch PWNED);");
     assert!(!world.dir.join("PWNED").exists(), "tmux ran the directory name as a command");
     for _ in 0..7 {
         world.send(&picker, &["BSpace"]);
@@ -394,8 +411,7 @@ fn a_session_outside_tmux_lands_in_a_picker_with_panes_and_returns_the_cd() {
     world.send_text(&picker, "alpha");
     world.send(&picker, &["Enter"]);
     wait_for("the go pane", || world.diagnose(&run), || (world.pane_count() == 3).then_some(()));
-    let paths = world.tmux_ok(&["list-panes", "-s", "-t", "=scout", "-F", "#{pane_current_path}"]);
-    assert!(paths.contains("tree/alpha"), "the session go opened a pane at alpha: {paths}");
+    world.wait_for_pane_in(&run, "tree/alpha");
     let commands =
         world.tmux_ok(&["list-panes", "-s", "-t", "=scout", "-F", "#{pane_current_command}"]);
     assert!(
@@ -455,8 +471,10 @@ fn a_session_outside_tmux_lands_in_a_picker_with_panes_and_returns_the_cd() {
 
     // 4. The session and the split are still there; the picker is gone.
     assert!(world.tmux(&["has-session", "-t", "=scout"]).status.success());
+    // scout detaches before its own process ends, so its pane goes last.
+    let gone = || world.tmux_ok(&["list-panes", "-s", "-t", "=scout", "-F", "#{pane_id}"]);
+    wait_for("the picker's pane to go", gone, || world.picker_pane().is_none().then_some(()));
     assert_eq!(world.pane_count(), 1, "the split's shell keeps the session alive");
-    assert!(world.picker_pane().is_none());
 
     // 5. Re-attach: a fresh picker beside the old split; the key test
     //    names an alt-shift arrow.
