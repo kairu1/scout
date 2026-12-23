@@ -41,6 +41,9 @@ pub struct Config {
     pub tmux_session: String,
     /// `[scout] tmux_server`: scout's own server or the user's default.
     pub tmux_server: crate::tmux::Server,
+    /// `[scout] option_letters`: read the letters a Mac types for Option
+    /// (`\u{e5}`, `\u{df}`) as alt chords instead of text.
+    pub option_letters: bool,
     /// Pane operations and the re-index key, resolved over the defaults.
     pub keys: Keys,
 }
@@ -56,6 +59,7 @@ impl Config {
             tmux: crate::tmux::Policy::default(),
             tmux_session: crate::tmux::DEFAULT_SESSION.to_string(),
             tmux_server: crate::tmux::Server::default(),
+            option_letters: false,
             keys: Keys::default(),
         }
     }

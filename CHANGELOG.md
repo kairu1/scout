@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.6
+
+### Security
+- The `unsafe_shell_template` attestation is asked for in every spelling of
+  a shell's command text: `-lc`, options before or after `-c`, a shell
+  behind `env`, `sudo` or another program, and `env -S`. Only the bare
+  `sh -c` was recognised before. **A config that used one of these with a
+  placeholder in the text now refuses to load until the action is
+  attested**, or the placeholder is passed as `"$1"`.
+
+### Added
+- `[scout] option_letters = true` reads the letters a Mac types for Option
+  (`å`, `ß`, `ø`) as alt chords, for someone who never types them.
+
+### Fixed
+- The prompt on a row with a high-severity finding lasts for one key. It
+  used to survive typing, so a later `a` in a search ran the held action.
+
 ## 0.4.5
 
 Keys that work on a terminal that does not send Alt.

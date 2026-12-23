@@ -162,6 +162,9 @@ struct App<'a> {
     /// A dispatch waiting for the chord to be pressed again (or `a`),
     /// because the row carries a high-severity finding.
     pending: Option<DispatchRequest>,
+    /// `pending` as it stood when the current key arrived. Only a repeat
+    /// of the chord picks it up; every other key lets it lapse.
+    offered: Option<DispatchRequest>,
 }
 
 impl App<'_> {
@@ -205,7 +208,7 @@ impl App<'_> {
     fn confirm_or_dispatch(&mut self, name: &str, chord: &str) -> Option<Outcome> {
         let request = self.dispatch(name)?;
         let Some(finding) = self.blocking_finding() else { return Some(Outcome::Run(request)) };
-        if let Some(pending) = self.pending.take() {
+        if let Some(pending) = self.offered.take() {
             if pending.action_name == request.action_name
                 && pending.candidate_id == request.candidate_id
             {
@@ -221,6 +224,20 @@ impl App<'_> {
             glyph::SEPARATOR
         ));
         self.pending = Some(request);
+        None
+    }
+
+    /// What a key does to a waiting confirm prompt, before it does anything
+    /// else. A plain `a` accepts and runs. Any other key ends the wait and
+    /// goes on to its normal meaning, where only the same chord again finds
+    /// the held dispatch. After the leader, `a` is alt-a, not an answer.
+    fn answer_prompt(&mut self, key: &KeyEvent) -> Option<Outcome> {
+        if key.code == KeyCode::Char('a') && key.modifiers.is_empty() && !self.leader_armed {
+            if let Some(outcome) = self.accept_pending() {
+                return Some(outcome);
+            }
+        }
+        self.offered = self.pending.take();
         None
     }
 
@@ -329,7 +346,8 @@ impl App<'_> {
     /// symbols are always read as the chord. The ones that are letters in
     /// some language (`\u{df}`, `\u{e7}`, `\u{f8}`) stay text, because running an
     /// action on somebody's ordinary typing is the worse mistake; the
-    /// footer names the leader instead.
+    /// footer names the leader instead. `[scout] option_letters` is for
+    /// someone who never types them, and reads those as chords too.
     fn read_alt(&mut self, key: KeyEvent) -> Option<KeyEvent> {
         let leader = self.config.keys.key_for(Operation::Leader);
         if std::mem::take(&mut self.leader_armed) {
@@ -348,6 +366,8 @@ impl App<'_> {
             && chord_action(self, &key).is_none()
         {
             self.leader_armed = true;
+            // The chord is not finished yet, so neither is the prompt.
+            self.pending = self.offered.take();
             self.notice = Some(format!(
                 "{} {} now press the key alone {} esc cancels",
                 leader.unwrap_or_default(),
@@ -360,7 +380,7 @@ impl App<'_> {
         let Some(letter) = option_letter(c).filter(|_| types_text(&key)) else {
             return Some(key);
         };
-        if !c.is_alphabetic() {
+        if !c.is_alphabetic() || self.config.option_letters {
             return Some(KeyEvent {
                 code: KeyCode::Char(letter),
                 modifiers: KeyModifiers::ALT,
@@ -521,6 +541,7 @@ impl<'a> Picker<'a> {
             findings: Vec::new(),
             findings_lookup,
             pending: None,
+            offered: None,
         };
         app.refresh();
         Picker { app, terminal: None }
@@ -649,10 +670,10 @@ fn is_ctrl_c(key: &KeyEvent) -> bool {
 
 /// The key test's answer for an Option character: which chord it stands
 /// for, and whether scout takes it as that chord or as text.
-fn option_key_name(key: &KeyEvent, leader: Option<&str>) -> Option<String> {
+fn option_key_name(key: &KeyEvent, leader: Option<&str>, letters: bool) -> Option<String> {
     let KeyCode::Char(c) = key.code else { return None };
     let letter = option_letter(c).filter(|_| types_text(key))?;
-    Some(if c.is_alphabetic() {
+    Some(if c.is_alphabetic() && !letters {
         format!(
             "{c}, kept as text; for alt-{letter} press {} then {letter}",
             leader.unwrap_or("tab")
@@ -774,13 +795,8 @@ fn event_loop(
         app.no_config_banner = false;
         app.notice = None;
 
-        // `a` right after a confirm prompt accepts the findings and runs.
-        // Any other key cancels the pending dispatch (and falls through to
-        // its normal meaning).
-        if app.pending.is_some() && key.code == KeyCode::Char('a') && key.modifiers.is_empty() {
-            if let Some(outcome) = app.accept_pending() {
-                return Ok(Some(outcome));
-            }
+        if let Some(outcome) = app.answer_prompt(&key) {
+            return Ok(Some(outcome));
         }
 
         // The help overlay is also the key test: a key pressed while it
@@ -797,7 +813,7 @@ fn event_loop(
                 app.last_key = chord_name(&key);
                 app.last_unnamed = if app.last_key.is_none() {
                     let leader = app.config.keys.key_for(Operation::Leader);
-                    option_key_name(&key, leader)
+                    option_key_name(&key, leader, app.config.option_letters)
                         .or_else(|| Some(format!("not bindable: {}", raw_key_name(&key))))
                 } else {
                     None
@@ -1813,6 +1829,7 @@ mod tests {
             findings: Vec::new(),
             findings_lookup: &|_| Vec::new(),
             pending: None,
+            offered: None,
         }
     }
 
@@ -1881,6 +1898,79 @@ mod tests {
         let o_slash = press('\u{f8}', KeyModifiers::NONE);
         assert_eq!(app.read_alt(o_slash), Some(o_slash));
         assert!(app.notice.is_none(), "alt-o is not bound: plain typing, no comment");
+    }
+
+    #[test]
+    fn option_letters_are_chords_for_someone_who_asks() {
+        let mut config = config_binding("alt-s");
+        config.option_letters = true;
+        let mut app = bare_app(&config, "");
+        let sharp_s = press('\u{df}', KeyModifiers::NONE);
+        let read = app.read_alt(sharp_s).unwrap();
+        assert_eq!(chord_name(&read).as_deref(), Some("alt-s"));
+        assert!(app.notice.is_none(), "nothing to explain");
+        let named = option_key_name(&sharp_s, Some("ctrl-g"), true).unwrap();
+        assert!(named.starts_with("alt-s"), "the key test agrees: {named}");
+        let e_acute = press('\u{e9}', KeyModifiers::NONE);
+        assert_eq!(app.read_alt(e_acute), Some(e_acute), "no Option letter types this one");
+    }
+
+    /// The confirm prompt on a flagged row lasts for one key. Moving on
+    /// and typing an `a` later must type it, not run what was held.
+    #[test]
+    fn a_confirm_prompt_ends_with_the_next_key() {
+        let config = Config::builtin_only();
+        let name = config.actions[0].name.clone();
+        let flagged = |_| {
+            vec![StoredFinding {
+                path_id: 1,
+                path: "/w/a".into(),
+                check: crate::recon::Check::WorldWritableDir,
+                severity: Severity::High,
+                detail: String::new(),
+                fact: String::new(),
+                first_seen: 0,
+                last_seen: 0,
+                accepted: None,
+            }]
+        };
+        let mut app = bare_app(&config, "");
+        app.findings_lookup = &flagged;
+        app.candidates = vec![CandidateRow {
+            id: 1,
+            path: "/w/a".into(),
+            s_stored: 0.0,
+            last_update: 0,
+            visits_total: 0,
+            worst_finding: Severity::High as u8,
+        }];
+        app.refresh();
+        let plain = |c| press(c, KeyModifiers::NONE);
+        let leader = press('g', KeyModifiers::CONTROL);
+        let ask = |app: &mut App| {
+            assert!(app.confirm_or_dispatch(&name, "enter").is_none(), "asks first");
+            assert!(app.pending.is_some());
+        };
+
+        // The same chord again runs it; so does `a`.
+        ask(&mut app);
+        assert!(app.answer_prompt(&plain('x')).is_none());
+        assert!(matches!(app.confirm_or_dispatch(&name, "enter"), Some(Outcome::Run(_))));
+        ask(&mut app);
+        assert!(matches!(app.answer_prompt(&plain('a')), Some(Outcome::Accept { .. })));
+
+        // Any other key ends it: a later `a` is typing, a later chord asks.
+        ask(&mut app);
+        assert!(app.answer_prompt(&plain('x')).is_none());
+        assert!(app.answer_prompt(&plain('a')).is_none(), "nothing left to accept");
+        ask(&mut app);
+
+        // The leader is half a chord: the prompt waits for the other half,
+        // and an `a` there is alt-a.
+        assert!(app.answer_prompt(&leader).is_none());
+        assert_eq!(app.read_alt(leader), None);
+        assert!(app.answer_prompt(&plain('a')).is_none());
+        assert!(matches!(app.confirm_or_dispatch(&name, "alt-a"), Some(Outcome::Run(_))));
     }
 
     /// Pasted text is never a key press: no Enter from a newline, no chord

@@ -20,6 +20,7 @@ session = true              # optional: stay in the picker after each action
 tmux = "auto"               # optional: "auto" | "never" | "require"
 tmux_session = "scout"      # optional: the tmux session a session lives in
 tmux_server = "private"     # optional: "private" (tmux -L scout) | "shared"
+option_letters = false      # optional: read å ß ø as alt chords (macOS)
 
 [keys]                      # optional: pane operations (tmux) and re-index
 split-right = "alt-right"
@@ -72,7 +73,7 @@ fallback), hand the placeholder to `sh` as a positional parameter:
 `["sh", "-c", "grep -rn \"$1\" . | head -60", "sh", "{query}"]`. The
 text after `-c` is fixed and is all the shell parses; `$1` is data, so no
 attestation is needed. A placeholder inside the `-c` text is the attested
-shape.
+shape, in every spelling: `-lc`, `bash -o pipefail -c`, `env sh -c`.
 
 ## `when`
 
@@ -116,6 +117,10 @@ refuses to run a session without tmux.
 `tmux_session` names the session scout starts or re-attaches to: letters,
 digits, `_` and `-`, up to 64 characters; anything else refuses the file
 because tmux would rewrite it. Default `scout`.
+
+`option_letters = true` reads the nine letters a Mac types for Option as
+alt chords instead of text (see [Terminals and Alt](#terminals-and-alt)).
+Default `false`, because in many languages they are ordinary letters.
 
 `tmux_server` is `"private"` (default) for scout's own server, `tmux -L
 scout`, which still reads your `~/.tmux.conf`, or `"shared"` for your
@@ -201,7 +206,8 @@ the result. Three things can arrive for alt-x:
   symbols of the US layout as the chord they stand for. Nine letters
   type a character that is a letter in some language (Option with a, c, f,
   m, o, p, q, s and z: `å ç ƒ µ ø π œ ß Ω`); those stay text and the footer
-  names the leader when the chord is bound.
+  names the leader when the chord is bound. If you never type them, set
+  `option_letters = true` under `[scout]` and they are chords as well.
 - **Nothing, or a different key.** Option with e, i, n or u waits for a
   letter to put an accent on. Terminal's Option with the left and right
   arrows sends alt-b and alt-f, which nothing can tell from the real ones.

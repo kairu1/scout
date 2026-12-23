@@ -73,6 +73,8 @@ schema_version = 2
 # tmux_session = "scout"  # the session scout starts or re-attaches to
 # tmux_server = "private" # "private": scout's own server (tmux -L scout), your
 #                         # tmux.conf still applies; "shared": your default server
+# option_letters = true   # macOS: Option with a c f m o p q s z types a letter
+#                         # (å ç ƒ µ ø π œ ß Ω); read those as alt chords too
 
 # [keys]                  # pane operations (in a tmux session) and re-index; all optional
 # split-right = "alt-right"

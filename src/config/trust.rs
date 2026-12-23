@@ -198,7 +198,41 @@ pub fn tty_available() -> bool {
 mod tests {
     use super::*;
 
-    fn store_with(body: &str) -> TrustStore {
+    /// A store in a directory of its own, removed when the test ends
+    /// (a failing one included).
+    struct TempStore(TrustStore);
+
+    impl std::ops::Deref for TempStore {
+        type Target = TrustStore;
+        fn deref(&self) -> &TrustStore {
+            &self.0
+        }
+    }
+
+    impl std::ops::DerefMut for TempStore {
+        fn deref_mut(&mut self) -> &mut TrustStore {
+            &mut self.0
+        }
+    }
+
+    impl Drop for TempStore {
+        fn drop(&mut self) {
+            if let Some(dir) = self.0.store_path().parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    #[test]
+    fn a_test_store_leaves_nothing_behind() {
+        let store = store_with("");
+        let dir = store.store_path().parent().unwrap().to_path_buf();
+        assert!(dir.exists());
+        drop(store);
+        assert!(!dir.exists());
+    }
+
+    fn store_with(body: &str) -> TempStore {
         let dir = std::env::temp_dir().join(format!(
             "scout-trust-{}-{}",
             std::process::id(),
@@ -207,7 +241,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("store");
         std::fs::write(&path, body).unwrap();
-        TrustStore::load(path).unwrap()
+        TempStore(TrustStore::load(path).unwrap())
     }
 
     #[test]
@@ -236,6 +270,5 @@ mod tests {
         // Sorted by config path; the untouched entry keeps its own version.
         assert_eq!(body, "v2 fresh333 /one.toml\nv2 new222 /two.toml\n");
         assert_eq!(store.status(Path::new("/two.toml"), "new222"), TrustStatus::Trusted);
-        let _ = std::fs::remove_dir_all(store.store_path().parent().unwrap());
     }
 }

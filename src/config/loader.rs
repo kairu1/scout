@@ -139,6 +139,7 @@ pub fn load_file(
     let mut tmux_policy = crate::tmux::Policy::default();
     let mut tmux_session = crate::tmux::DEFAULT_SESSION.to_string();
     let mut tmux_server = crate::tmux::Server::default();
+    let mut option_letters = false;
     if let Some(scout_table) = &raw.scout {
         for (key, value) in scout_table {
             match (key.as_str(), value) {
@@ -193,12 +194,19 @@ pub fn load_file(
                         "[scout] tmux_server must be a string: \"private\" or \"shared\"".into(),
                     ))
                 }
+                ("option_letters", toml::Value::Boolean(b)) => option_letters = *b,
+                ("option_letters", _) => {
+                    return Err(validation(
+                        config_path,
+                        "[scout] option_letters must be a boolean".into(),
+                    ))
+                }
                 (other, _) => {
                     return Err(validation(
                         config_path,
                         format!(
                             "[scout]: unknown key `{other}` (settings: session, tmux, \
-                             tmux_session, tmux_server)"
+                             tmux_session, tmux_server, option_letters)"
                         ),
                     ))
                 }
@@ -348,6 +356,7 @@ pub fn load_file(
         tmux: tmux_policy,
         tmux_session,
         tmux_server,
+        option_letters,
         keys: resolved_keys,
     })
 }
@@ -441,22 +450,19 @@ fn validate_action(path: &Path, raw: &RawAction, warnings: &mut Vec<String>) -> 
     };
 
     let unsafe_shell_template = raw.unsafe_shell_template.unwrap_or(false);
-    // The `sh -c` shape is checked first: its payload, the text after
-    // `-c`, is the one seam where placeholder-plus-prose is legal, bought
-    // by the attestation. Elements after the text are the shell's
-    // positional parameters (`sh -c 'grep "$1" .' sh {query}`): the shell
-    // never parses them as code, so they fall under the single-slot rule
-    // like any other argv element.
+    // The `sh -c` shape is checked first: its payload, the command text,
+    // is the one seam where placeholder-plus-prose is legal, bought by
+    // the attestation. Elements after the text are the shell's positional
+    // parameters (`sh -c 'grep "$1" .' sh {query}`): the shell never
+    // parses them as code, so they fall under the single-slot rule like
+    // any other argv element.
     for (index, step) in steps.iter().enumerate() {
         if let Step::Spawn { argv, .. } = step {
-            let is_shell_dash_c = argv.len() >= 3
-                && Path::new(&argv[0].raw)
-                    .file_name()
-                    .map(|b| matches!(b.to_str(), Some("sh" | "bash" | "dash" | "zsh" | "ksh")))
-                    .unwrap_or(false)
-                && argv[1].raw == "-c";
-            let templated_payload = argv.get(2).is_some_and(|t| t.has_placeholder());
-            if is_shell_dash_c && templated_payload && !unsafe_shell_template {
+            let words: Vec<&str> = argv.iter().map(|t| t.raw.as_str()).collect();
+            let shell_texts = shell_text_positions(&words);
+            let templated_payload = shell_texts.iter().any(|&i| argv[i].has_placeholder())
+                || (env_splits_a_string(&words) && argv.iter().any(|t| t.has_placeholder()));
+            if templated_payload && !unsafe_shell_template {
                 return Err(validation(
                     path,
                     format!(
@@ -466,9 +472,9 @@ fn validate_action(path: &Path, raw: &RawAction, warnings: &mut Vec<String>) -> 
                 ));
             }
             for (i, element) in argv.iter().enumerate() {
-                // Only the `-c` text is exempt (attested above); the
+                // Only the command text is exempt (attested above); the
                 // positional parameters after it are ordinary elements.
-                if is_shell_dash_c && i == 2 {
+                if shell_texts.contains(&i) {
                     continue;
                 }
                 if element.violates_single_slot() {
@@ -499,6 +505,67 @@ fn validate_action(path: &Path, raw: &RawAction, warnings: &mut Vec<String>) -> 
         when,
         from_user_config: true,
     })
+}
+
+/// Where in `argv` a shell reads its command text: the element after the
+/// options of a shell given `-c`, alone or in a cluster (`-lc`, `-ec`).
+///
+/// A shell is looked for at every position, not only the first, so one
+/// behind `env`, `sudo`, `xargs` or any other program that runs its
+/// arguments is found without a list of such programs. That can also match
+/// an argument that merely spells a shell's name, which costs an
+/// attestation; missing a real one would run a filename as code.
+fn shell_text_positions(argv: &[&str]) -> Vec<usize> {
+    (0..argv.len()).filter_map(|at| shell_text_after(argv, at)).collect()
+}
+
+fn shell_text_after(argv: &[&str], shell: usize) -> Option<usize> {
+    if !matches!(
+        program_name(argv[shell]),
+        "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" | "mksh" | "fish" | "csh" | "tcsh"
+    ) {
+        return None;
+    }
+    let mut takes_command = false;
+    let mut at = shell + 1;
+    while let Some(&word) = argv.get(at) {
+        at += 1;
+        if word == "--" || word == "-" {
+            break;
+        }
+        if word.starts_with("--") {
+            // The two long options whose value is the next element.
+            if matches!(word, "--rcfile" | "--init-file") {
+                at += 1;
+            }
+        } else if let Some(cluster) = word.strip_prefix(['-', '+']) {
+            takes_command |= cluster.contains('c');
+            // Each `o` (or bash's `O`) names an option in the next element.
+            at += cluster.chars().filter(|c| matches!(c, 'o' | 'O')).count();
+        } else {
+            at -= 1;
+            break;
+        }
+    }
+    (takes_command && at < argv.len()).then_some(at)
+}
+
+/// `env -S` splits one element into a command line of its own, so a shell
+/// can hide inside it where the argv scan does not see one.
+fn env_splits_a_string(argv: &[&str]) -> bool {
+    argv.iter().enumerate().any(|(at, word)| {
+        program_name(word) == "env"
+            && argv[at + 1..].iter().any(|option| {
+                option.starts_with("--split-string")
+                    || (option.starts_with('-')
+                        && !option.starts_with("--")
+                        && option.contains('S'))
+            })
+    })
+}
+
+fn program_name(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
 }
 
 /// A file name a marker may name: one path component, no separators.

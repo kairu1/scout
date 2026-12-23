@@ -304,6 +304,64 @@ fn a_placeholder_as_a_positional_parameter_of_sh_c_needs_no_attestation() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The attestation follows the text a shell will parse, however the shell
+/// is spelled: options in a cluster or before `-c`, behind another
+/// program, or inside one of `env`'s split strings.
+#[test]
+fn a_templated_shell_text_needs_the_attestation_in_every_spelling() {
+    let dir = temp_dir("shell-spellings");
+    let load = |argv: &[&str], attested: bool| {
+        let attest = if attested { "unsafe_shell_template = true\n" } else { "" };
+        load_pretrusted(
+            &dir,
+            &format!(
+                "schema_version = 2\n[[action]]\nname = \"x\"\n{attest}\
+                 steps = [ {{ kind = \"spawn\", argv = {argv:?} }} ]\n"
+            ),
+        )
+    };
+    for argv in [
+        &["sh", "-c", "{path}"][..],
+        &["sh", "-lc", "{path}"],
+        &["/bin/bash", "-ic", "cd {path} && ls"],
+        &["bash", "-c", "-e", "{path}"],
+        &["bash", "-e", "-c", "{path}"],
+        &["bash", "--norc", "-c", "{path}"],
+        &["bash", "--rcfile", "/dev/null", "-c", "{path}"],
+        &["bash", "-o", "pipefail", "-c", "{path}"],
+        &["bash", "-eo", "pipefail", "-c", "{path}"],
+        &["sh", "-c", "--", "{path}"],
+        &["fish", "-c", "{path}"],
+        &["env", "sh", "-c", "{path}"],
+        &["env", "-i", "A=b", "/usr/bin/zsh", "-c", "{path}"],
+        &["command", "sh", "-c", "{path}"],
+        &["sh", "-c", "exec \"$@\"", "sh", "bash", "-c", "{path}"],
+        &["env", "-S", "sh -c", "{path}"],
+        &["env", "-iS", "sh -c", "{path}"],
+        &["env", "--split-string=sh -c", "{path}"],
+    ] {
+        match load(argv, false) {
+            Err(Error::ConfigInvalid { message, .. }) => {
+                assert!(message.contains("unsafe_shell_template"), "{argv:?}: {message}")
+            }
+            other => panic!("{argv:?} must be refused: {other:?}"),
+        }
+        load(argv, true).unwrap_or_else(|e| panic!("{argv:?} attested: {e}"));
+    }
+    // Placeholders a shell reads as data, or no shell text at all.
+    for argv in [
+        &["sh", "-lc", "ls \"$1\"", "sh", "{path}"][..],
+        &["bash", "-o", "pipefail", "-c", "ls \"$1\"", "bash", "{path}"],
+        &["env", "A=b", "sh", "-c", "ls \"$1\"", "sh", "{path}"],
+        &["bash", "{path}"],
+        &["env", "LC_ALL=C", "ls", "{path}"],
+        &["rg", "-c", "{query}"],
+    ] {
+        load(argv, false).unwrap_or_else(|e| panic!("{argv:?} must load: {e}"));
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `[keys]` operations exist only in a session, so an action's chord
 /// that a session never offers is no clash.
 #[test]
@@ -676,9 +734,11 @@ fn scout_tmux_settings_parse_validate_and_stay_out_of_the_hash() {
     let config = load_pretrusted(
         &dir,
         "schema_version = 2\n[scout]\nsession = true\ntmux = \"require\"\n\
-         tmux_session = \"work-2\"\ntmux_server = \"shared\"\n",
+         tmux_session = \"work-2\"\ntmux_server = \"shared\"\n\
+         option_letters = true\n",
     )
     .unwrap();
+    assert!(config.option_letters);
     assert_eq!(config.tmux, Policy::Require);
     assert_eq!(config.tmux_session, "work-2");
     assert_eq!(config.tmux_server, Server::Shared);
@@ -686,6 +746,7 @@ fn scout_tmux_settings_parse_validate_and_stay_out_of_the_hash() {
 
     let config = load_pretrusted(&dir, "schema_version = 2\n").unwrap();
     assert_eq!(config.tmux, Policy::Auto, "default policy");
+    assert!(!config.option_letters, "somebody's letters stay text unless asked");
     assert_eq!(config.tmux_session, "scout");
     assert_eq!(config.tmux_server, Server::Private);
     assert_eq!(config.trust_hash.unwrap(), hash_a, "tmux settings do not change what runs");
@@ -697,6 +758,7 @@ fn scout_tmux_settings_parse_validate_and_stay_out_of_the_hash() {
         ("schema_version = 2\n[scout]\ntmux_session = \"a.b\"\n", "not allowed"),
         ("schema_version = 2\n[scout]\ntmux_session = \"\"\n", "1 to 64"),
         ("schema_version = 2\n[scout]\ntmux_server = \"mine\"\n", "private"),
+        ("schema_version = 2\n[scout]\noption_letters = \"yes\"\n", "boolean"),
     ] {
         match load_pretrusted(&dir, text) {
             Err(Error::ConfigInvalid { message, .. }) => {
