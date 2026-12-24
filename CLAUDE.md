@@ -75,6 +75,11 @@ cargo test --test tmux -- --ignored                          # tmux end-to-end, 
 cargo test --test recon -- --ignored acl                     # ACL positive case, needs setfacl (CI has it)
 ```
 
+When the gates have passed and `./install.sh` has run, finish with `cargo
+clean`: `target/` grows past 8 GB and the installed binary does not need
+it. The slower next build is accepted. Never clean while a build or test
+is still running.
+
 The reference config's trust hash is pinned in `tests/parity.rs`; a
 change to `examples/config.toml` or to the canonical projection is a
 deliberate edit to that literal, and a projection change also bumps the
