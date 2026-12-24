@@ -96,7 +96,7 @@ jobs:
   # that the tests compare with the ones they made. Everything runs even
   # after a failure: nobody here has a Mac to find the next one on.
   test-macos:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
