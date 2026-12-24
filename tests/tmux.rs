@@ -102,6 +102,61 @@ fn split_at_a_semicolon_directory_runs_a_command_and_closes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The installer's config question, asked of a person: the script arrives
+/// on stdin as with `curl | sh`, the answers come from the terminal.
+/// `l` lists the full set and asks again; `y` writes the starter set.
+#[test]
+#[ignore]
+fn the_installer_asks_at_a_terminal_and_writes_what_was_chosen() {
+    if !tmux_available() {
+        eprintln!("tmux not installed; skipping");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("scout-offer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let installer = std::fs::read_to_string(root.join("install-release.sh")).unwrap();
+    let from = installer.find("# >>> config offer").unwrap();
+    let to = installer.find("# <<< config offer").unwrap();
+    std::fs::write(
+        dir.join("offer.sh"),
+        format!("set -eu\n{}offer_config \"$1\"\n", &installer[from..to]),
+    )
+    .unwrap();
+    let t = |args: &[&str]| {
+        Command::new("tmux").env("TMUX_TMPDIR", &dir).args(["-L", "offer"]).args(args).output()
+    };
+    let command = format!(
+        "unset XDG_CONFIG_HOME; HOME={0}/home; cat {0}/offer.sh | sh -s -- {1}/examples/config.toml; sleep 60",
+        dir.display(),
+        root.display()
+    );
+    let size = ["-x", "100", "-y", "80"];
+    let started = t(&[&["new-session", "-d", "-s", "offer"], &size[..], &[&command]].concat());
+    assert!(started.unwrap().status.success());
+    let screen =
+        || String::from_utf8_lossy(&t(&["capture-pane", "-p"]).unwrap().stdout).into_owned();
+    let asked = |times: usize| {
+        wait_for("the question", screen, || {
+            (screen().matches("Use one?").count() == times).then_some(())
+        })
+    };
+    asked(1);
+    assert!(screen().contains("go-to-folder") && !screen().contains("cargo-test"));
+    let _ = t(&["send-keys", "l", "Enter"]);
+    asked(2);
+    assert!(screen().contains("cargo-test"), "{}", screen());
+    let config = dir.join("home/.config/scout/config.toml");
+    assert!(!config.exists(), "looking is not choosing");
+    let _ = t(&["send-keys", "y", "Enter"]);
+    wait_for("the answer", screen, || screen().contains("wrote the starter set").then_some(()));
+    let written = std::fs::read_to_string(&config).unwrap();
+    assert!(written.contains("go-to-folder") && !written.contains("cargo-test"));
+    let _ = t(&["kill-server"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The sandbox a launch runs in: its own HOME, config, index, temp dir
 /// and tmux socket directory.
 struct World {

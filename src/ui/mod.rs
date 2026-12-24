@@ -448,8 +448,8 @@ impl App<'_> {
 
     /// Actions that apply to the selection and match the pane's filter, as
     /// indices into `config.actions`. Substring over name and description,
-    /// because a user who remembers "git" should find `status`, `log` and
-    /// `diff`.
+    /// because a user who remembers "tests" should find `cargo-test` and
+    /// `pytest` alike.
     fn filtered_actions(&mut self) -> Vec<usize> {
         let needle = self.action_query.to_lowercase();
         let candidates: Vec<usize> = self
@@ -465,6 +465,16 @@ impl App<'_> {
             .map(|(i, _)| i)
             .collect();
         candidates.into_iter().filter(|&i| self.action_applies(i)).collect()
+    }
+
+    /// What the action highlighted in the pane does, in its author's words;
+    /// `None` with the pane closed, nothing matching, or no description.
+    fn selected_action_description(&mut self) -> Option<String> {
+        let menu = self.menu?;
+        let matches = self.filtered_actions();
+        let index = *matches.get(menu.min(matches.len().saturating_sub(1)))?;
+        let text = &self.config.actions[index].description;
+        (!text.is_empty()).then(|| text.clone())
     }
 
     /// Why `action` is not offered here, for the footer.
@@ -1137,7 +1147,8 @@ fn draw(frame: &mut ratatui::Frame, app: &mut App<'_>) {
         draw_results(frame, app, body);
     }
 
-    draw_footer(frame, app, footer);
+    let described = app.selected_action_description();
+    draw_footer(frame, app, described.as_deref(), footer);
     if app.help {
         draw_help(frame, app);
     }
@@ -1592,7 +1603,7 @@ fn style_for(kind: CellKind, dir: Style, base: Style, matched: Style) -> Style {
     }
 }
 
-fn draw_footer(frame: &mut ratatui::Frame, app: &App<'_>, area: Rect) {
+fn draw_footer(frame: &mut ratatui::Frame, app: &App<'_>, described: Option<&str>, area: Rect) {
     let key = Style::default().fg(app.theme.accent);
     let label = Style::default().fg(app.theme.chrome);
     // A notice replaces the hints for one frame: the user just pressed a
@@ -1600,6 +1611,15 @@ fn draw_footer(frame: &mut ratatui::Frame, app: &App<'_>, area: Rect) {
     if let Some(notice) = &app.notice {
         frame.render_widget(
             Paragraph::new(Span::styled(format!(" {}", strip::clean(notice)), key)),
+            area,
+        );
+        return;
+    }
+    // With the action pane open, the line says what the highlighted action
+    // does: the pane has room for its name and key only.
+    if let Some(text) = described {
+        frame.render_widget(
+            Paragraph::new(Span::styled(format!(" {}", strip::clean(text)), label)),
             area,
         );
         return;
@@ -1855,6 +1875,27 @@ mod tests {
         let mut config = Config::builtin_only();
         config.actions[0].keybinding = Some(chord.into());
         config
+    }
+
+    /// The pane shows names; the footer says what the highlighted one does.
+    #[test]
+    fn the_footer_describes_the_action_highlighted_in_the_pane() {
+        let config = Config::builtin_only();
+        let mut app = bare_app(&config, "");
+        let footer = |app: &mut App<'_>| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|frame| draw(frame, app)).unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            buffer.content().iter().map(|cell| cell.symbol()).collect::<String>()
+        };
+        let what = "Print the selection's absolute path";
+        assert!(!footer(&mut app).contains(what), "the pane is closed");
+        app.menu = Some(0);
+        app.action_query = "print".into();
+        assert!(footer(&mut app).contains(what));
+        app.action_query = "nothing like it".into();
+        assert!(!footer(&mut app).contains(what));
     }
 
     /// The leader needs nothing from the terminal but a Ctrl letter: the

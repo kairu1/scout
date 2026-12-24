@@ -47,8 +47,12 @@ fn wrapper_allowlist() -> Vec<String> {
 /// Load the reference config, pre-trusting it by round-tripping the hash
 /// the non-TTY refusal reports. Returns the config and the hash.
 fn load_reference_pretrusted(dir: &Path) -> (scout::config::Config, String) {
+    load_pretrusted(dir, REFERENCE_CONFIG)
+}
+
+fn load_pretrusted(dir: &Path, text: &str) -> (scout::config::Config, String) {
     let config_path = dir.join("config.toml");
-    fs::write(&config_path, REFERENCE_CONFIG).unwrap();
+    fs::write(&config_path, text).unwrap();
     let store = dir.join("trusted-config.sha256");
     match load_file(&config_path, store.clone(), true) {
         Err(Error::TrustRequiresTty { hash, .. }) => {
@@ -108,7 +112,67 @@ fn reference_config_loads_and_every_printed_line_survives_the_wrapper() {
 fn reference_config_trust_hash_is_pinned() {
     let dir = temp_dir("refhash");
     let (_, hash) = load_reference_pretrusted(&dir);
-    assert_eq!(hash, "f56f038fa946d4fe3fa6100b916d4a96768ae965f4cea7b588ec5f7814a2c362");
+    assert_eq!(hash, "53463122a4d9fe468da480f662d43f700c2915d5f6cc18eea8e41bf01dba3ffa");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The starter set is the reference config cut at one line, by the
+/// installers. Cut there it is a whole config, with Enter bound in both
+/// modes, and the line the scripts look for is the one in the file.
+#[test]
+fn the_starter_set_is_a_config_of_its_own() {
+    let line = RELEASE_INSTALLER
+        .lines()
+        .find_map(|l| l.strip_prefix("starter_end='"))
+        .and_then(|l| l.strip_suffix('\''))
+        .expect("the installer names the line");
+    assert_eq!(REFERENCE_CONFIG.lines().filter(|l| *l == line).count(), 1, "{line}");
+    let starter = &REFERENCE_CONFIG[..REFERENCE_CONFIG.find(line).unwrap()];
+    let dir = temp_dir("starter");
+    let (config, _) = load_pretrusted(&dir, starter);
+    for session in [false, true] {
+        let mode = config.for_mode(session);
+        let enter = mode.enter_action().expect("enter is bound");
+        assert_eq!((enter.name.as_str(), enter.from_user_config), ("go-to-folder", true));
+    }
+    assert!(SOURCE_INSTALLER.contains("# >>> config offer"), "install.sh offers it too");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The installer looks for a config in the places scout does. A place it
+/// missed would get a new config written in front of one already in use.
+#[test]
+fn the_installer_looks_for_a_config_where_scout_does() {
+    let chain: Vec<&str> = include_str!("../src/locations.rs")
+        .lines()
+        .filter(|l| l.contains("chain.push("))
+        .map(|l| l.split('"').nth(1).expect("a literal path"))
+        .collect();
+    assert_eq!(chain.len(), 3, "{chain:?}");
+    let looked = RELEASE_INSTALLER
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("for f in \"$dest\" "))
+        .and_then(|l| l.strip_suffix("; do"))
+        .expect("the loop over the chain");
+    let xdg = "confdir=\"${XDG_CONFIG_HOME:-$HOME/.config}/scout\"";
+    assert!(chain[0] == "scout/config.toml" && RELEASE_INSTALLER.contains(xdg));
+    assert_eq!(looked, format!("\"$HOME/{}\" {}", chain[1], chain[2]));
+}
+
+/// In an 80-column window the action pane has 23 columns for a name, its
+/// key and the mark of an action that ends the session, and the footer 71
+/// for the description. A name cut short is a name nobody understands.
+#[test]
+fn reference_names_and_descriptions_fit_an_80_column_window() {
+    let dir = temp_dir("fit");
+    let (config, _) = load_reference_pretrusted(&dir);
+    for action in config.actions.iter().filter(|a| a.from_user_config) {
+        let key = action.keybinding.as_ref().map_or(0, |k| k.len() + 2);
+        let mark = if action.ends_session() && action.offered_in(true) { 2 } else { 0 };
+        assert!(action.name.len() + key + mark <= 23, "`{}` is cut in the pane", action.name);
+        let length = action.description.len();
+        assert!((1..=71).contains(&length), "`{}` description: {length}", action.name);
+    }
     fs::remove_dir_all(&dir).unwrap();
 }
 

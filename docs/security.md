@@ -131,8 +131,12 @@ the binary, snippet and reference config to `$PREFIX`, and appends the
 marked block to one rc file once, on macOS with a PATH entry for the
 binary (rewriting it, with a copy
 of the file kept beside it, only if it sources an older location; a block
-edited by hand or missing an end is left alone). It never writes a config into the discovery chain and
-never touches the data, state or config directories.
+edited by hand or missing an end is left alone). When no config exists
+where scout looks, it offers a ready-made one, and writes it (0600, in a
+0700 directory, refusing to follow a link) only if you choose it at the
+terminal or through `SCOUT_CONFIG`. It never replaces a config, and never
+touches the data or state directories, so it cannot approve one: the
+trust prompt still shows you every action first.
 
 Recon also reports on scout's own files: a config others can edit, a trust
 store or index wider than 0600, a shell wrapper others can edit (where an

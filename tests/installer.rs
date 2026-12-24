@@ -352,6 +352,69 @@ fn installs_updates_in_place_and_refuses_what_it_cannot_trust() {
     );
 }
 
+/// The config question, answered ahead by `SCOUT_CONFIG`: the starter and
+/// full sets land private and unapproved, a config that is already there
+/// is never touched, and the line offered for later works as printed.
+#[test]
+fn a_ready_made_config_is_written_only_when_chosen_and_never_over_yours() {
+    if !can_run() {
+        return;
+    }
+    let shipped = include_str!("../examples/config.toml");
+    let sb = Sandbox::new("config");
+    sb.release("9.9.9", Payload::Reports("9.9.9"), None);
+    let config = sb.path("home/.config/scout/config.toml");
+    let install = |choice: &str| {
+        let mut command = sb.command_as(
+            if cfg!(target_os = "macos") { "Darwin" } else { "Linux" },
+            if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" },
+            "/bin/bash",
+            "9.9.9",
+        );
+        command.env("SCOUT_CONFIG", choice).output().unwrap()
+    };
+
+    let out = install("none");
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!config.exists());
+    let printed = text(&out);
+    let later = printed.lines().find(|l| l.contains("mkdir -p")).expect("the line for later");
+    assert!(Command::new("sh").args(["-c", later]).status().unwrap().success(), "{later}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), shipped);
+
+    // Yours, whatever is in it, survives every answer.
+    fs::write(&config, "mine\n").unwrap();
+    let out = install("full");
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(fs::read_to_string(&config).unwrap(), "mine\n");
+
+    // A link is not followed, even one that leads nowhere.
+    fs::remove_file(&config).unwrap();
+    let elsewhere = sb.path("home/elsewhere.toml");
+    std::os::unix::fs::symlink(&elsewhere, &config).unwrap();
+    assert!(install("full").status.success());
+    assert!(!elsewhere.exists());
+    fs::remove_dir_all(sb.path("home/.config")).unwrap();
+
+    let out = install("everything");
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(!config.exists());
+
+    let out = install("full");
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(fs::read_to_string(&config).unwrap(), shipped);
+    assert_eq!(mode(&config), 0o600);
+    assert_eq!(mode(config.parent().unwrap()), 0o700);
+    assert!(!sb.path("home/.local/state").exists(), "approving it stays with scout");
+
+    fs::remove_file(&config).unwrap();
+    assert!(install("starter").status.success());
+    let starter = fs::read_to_string(&config).unwrap();
+    assert!(shipped.starts_with(&starter) && starter.len() < shipped.len());
+    assert!(starter.contains("name = \"go-to-folder\""), "{starter}");
+    assert!(!starter.contains("name = \"cargo-test\""), "{starter}");
+}
+
 /// Each machine gets its own tarball, and on a Mac the block goes to the
 /// rc file a new terminal reads and puts the binary on PATH, which no
 /// macOS shell does for `~/.local/bin`.

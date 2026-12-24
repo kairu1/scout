@@ -1,11 +1,12 @@
 #!/usr/bin/env sh
 # scout installer: build from source, install to ~/.local/bin, point at
-# the shell snippet. Deliberately NEVER writes a config into the
-# discovery chain: a shipped config would pre-trust itself, and the trust
-# prompt must see your first config.
+# the shell snippet, and offer a ready-made config when you have none. It
+# never replaces a config and never approves one: scout itself shows what a
+# config runs and asks, the first time it sees it.
 #
 #   ./install.sh                 # install to ~/.local/bin
 #   PREFIX=/opt/tools ./install.sh   # install to $PREFIX/bin
+#   SCOUT_CONFIG=none ./install.sh   # or starter, full: do not ask
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -42,17 +43,17 @@ case ":$PATH:" in
     *) echo "note: $bindir is not on your PATH; add to $default_rc: export PATH=\"$bindir:\$PATH\"" ;;
 esac
 
+# The release installer has to stand alone, so the offer lives there.
+eval "$(sed -n '/^# >>> config offer/,/^# <<< config offer/p' "$here/install-release.sh")"
+offer_config "$here/examples/config.toml"
+
 cat <<MSG
 
 next steps:
   1. shell integration (makes Enter cd your shell); the marker lines let
      \`scout recon\` report which rc file sources it:
        printf '\\n# >>> scout shell integration >>>\\nsource "%s"\\n# <<< scout shell integration <<<\\n' '$here/shell/scout.bash' >> '$default_rc'
-  2. config (optional; built-in defaults work without one):
-       mkdir -p ~/.config/scout
-       cp $here/examples/config.toml ~/.config/scout/config.toml
-     first launch will show a trust prompt for these actions; answer y.
-  3. index something, then look at it:
+  2. index something, then look at it:
        scout index ~/projects
        scout recon
 MSG

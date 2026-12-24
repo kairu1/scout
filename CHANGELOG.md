@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.8
+
+### Added
+- Both installers offer a ready-made config when you have none: they list
+  what it does and, if you say yes, create the folder and the file. `y`
+  takes a starter set, `f` everything. `SCOUT_CONFIG` answers ahead. An
+  existing config is never touched, and scout still asks before trusting.
+- With the action pane open, the bottom line says what the highlighted
+  action does.
+
+### Changed
+- The reference config's actions have names that say what they do: `go` is
+  `go-to-folder`, `leave` is `quit-to-folder`, `edit-here` is
+  `edit-folder`, `root` is `go-to-repo-root`, `ls` is `list-folder`,
+  `status`, `log` and `diff` are `git-status`, `git-log` and `git-diff`,
+  `grep` is `search-in-files`, `files` is `find-files`, and the recon fixes
+  say what they stop. Keys are the same. Your own config keeps its names
+  until you copy the new file over it.
+- The reference config falls back to `vi`, which every system has, when
+  `$EDITOR` is not set. It was `micro`.
+
+### Fixed
+- The reference config's `go-to-repo-root` works from anywhere in a
+  repository. It was offered only on the top folder itself.
+
 ## 0.4.7
 
 ### Added

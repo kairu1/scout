@@ -11,6 +11,7 @@ falling through):
 Without a config, two compiled-in actions apply: `edit` on `Enter` (uses
 `$VISUAL`, then `$EDITOR`, then `vi`, `vim` or `nano` on `PATH`) and
 `print-path`. A user action with the same name replaces a default wholly.
+The installers offer a ready-made config when you have none.
 
 ```toml
 schema_version = 2          # required; 1 is refused with a note on what to change
@@ -28,7 +29,7 @@ reindex     = "ctrl-r"
 
 [[action]]
 name = "cargo-test"                         # ASCII [A-Za-z0-9_-], 1-64
-description = "cargo test at the repo root" # shown, never hashed
+description = "cargo test at the repo root" # shown in the footer, never hashed
 keybinding = "alt-t"                        # alt-<letter> | ctrl-<letter> | enter
 on_failure = "abort"                        # abort (default) | continue
 when = { marker = "Cargo.toml" }            # optional

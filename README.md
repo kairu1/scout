@@ -27,14 +27,19 @@ whose binary does not report the requested version, installs the binary
 to `~/.local/bin`, the shell snippet and reference config to
 `~/.local/share/scout-dist`, and adds the shell integration once, to
 `~/.bashrc`, or on macOS to `~/.zshrc` (for a bash user, the login file
-bash reads), where it also puts `~/.local/bin` on your PATH.
+bash reads), where it also puts `~/.local/bin` on your PATH. If you have no
+config yet it shows you a ready-made one and offers to set it up: `y` for
+the starter set, `f` for the full one. Scout still lists what a config
+can run and asks you to approve it before it uses it.
 
 Updating is the same command: it replaces the binary and snippet,
 rewrites the rc block only if it sources an older location (keeping a
 copy of the file), and never
-writes or replaces your config. `sh -s -- 0.4.7` pins a version,
+replaces your config. `sh -s -- 0.4.7` pins a version,
 `PREFIX=/opt/tools` moves the install, `SCOUT_RC=~/.zshrc` picks another
-rc file, `SCOUT_NO_RC` set to anything leaves every rc file alone. Read the script first if piping to `sh` is not your habit:
+rc file, `SCOUT_NO_RC` set to anything leaves every rc file alone, and
+`SCOUT_CONFIG=starter` (or `full`, `none`) answers the config question
+ahead. Read the script first if piping to `sh` is not your habit:
 `curl -fsSLO …/install-release.sh && sh install-release.sh`.
 
 From source (a Rust toolchain and a C compiler; on macOS,
@@ -82,7 +87,7 @@ Matched characters are highlighted; rank is the order.
 | type | filter; `Left`/`Right`, `Home`/`End`, `Backspace`, `Delete` edit the text |
 | `Up`/`Down` | move the selection |
 | `Enter` | run the default action |
-| `Tab` | open the action pane: a filterable column of the actions that apply here |
+| `Tab` | open the action pane: a filterable column of the actions that apply here; the bottom line says what the highlighted one does |
 | `alt-<letter>`, `ctrl-<letter>` | run the action bound to that chord |
 | `ctrl-g`, then a key | the same as alt plus that key, for a terminal that does not send Alt |
 | `?` (empty search) | show the keys, including your own bindings |
@@ -193,11 +198,13 @@ scout() {
 ## Configuration in one page
 
 Config lives at `$XDG_CONFIG_HOME/scout/config.toml`. Start from
-[`examples/config.toml`](examples/config.toml); the reference config ships 41
-actions across navigation, editing, git, search, plumbing, one section per
+[`examples/config.toml`](examples/config.toml), or let the installer put it
+there; the reference config ships 41 actions. Those above its `end of the
+starter set` line are the starter set: go to a folder, edit, git status, copy
+a path. The rest add search, more git, one section per
 ecosystem (Rust, Node, Python, Go, Make and just) that is offered only
 where that ecosystem's marker file exists, and the recon fixes. The
-navigation, editing, git, search and plumbing actions come in pairs with
+everyday actions come in pairs with
 the same name and key: a `print` one for a one-shot `scout` and a session
 one that opens a pane or runs and returns, told apart by
 `when = { mode = "one-shot" }` and `{ mode = "session" }`.
@@ -212,7 +219,8 @@ when = { marker = "Cargo.toml" }                      # offered only where the f
 steps = [ { kind = "spawn", argv = ["cargo", "test"], cwd = "{repo_root}" } ]
 
 [[action]]
-name = "go"
+name = "go-to-folder"
+description = "Move your shell to this folder"         # shown when highlighted in the pane
 keybinding = "enter"
 steps = [ { kind = "print", format = "cd {path} 2>/dev/null || cd {parent}" } ]
 ```

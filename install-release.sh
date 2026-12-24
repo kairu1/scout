@@ -2,9 +2,10 @@
 # scout release installer: fetch the release tarball for this machine
 # (Linux or macOS, x86_64 or arm64) from GitHub, verify it against the
 # checksum published beside it, install the binary and the shell snippet,
-# and add the shell integration once. The same command installs and updates. Deliberately NEVER writes a config into
-# the discovery chain: the trust prompt must see your first config, and
-# an update must not silently replace yours.
+# add the shell integration once, and offer a ready-made config when you
+# have none. The same command installs and updates. It writes a config only
+# when you choose one, never replaces yours, and never approves it: scout
+# itself shows what a config runs and asks, the first time it sees it.
 #
 #   curl -fsSL https://raw.githubusercontent.com/kairu1/scout/main/install-release.sh | sh
 #   curl -fsSL .../install-release.sh | sh -s -- 0.4.7   # a specific version
@@ -15,7 +16,8 @@
 # from scout's own data dir), SCOUT_RC (rc file to add the integration
 # to; default ~/.bashrc, on macOS ~/.zshrc or, for a bash user,
 # the login file bash reads), SCOUT_NO_RC (set to any value: touch no rc
-# file), SCOUT_REPO (owner/name), SCOUT_RELEASE_BASE (download base URL,
+# file), SCOUT_CONFIG (starter, full or none: answers the config question,
+# for an install nobody is watching), SCOUT_REPO (owner/name), SCOUT_RELEASE_BASE (download base URL,
 # for mirrors and tests).
 set -eu
 
@@ -49,6 +51,97 @@ marker_end='# <<< scout shell integration <<<'
 fetch() {
     curl -fsSL --proto '=https,file' --proto-redir '=https' --max-redirs 5 --max-time 300 "$@"
 }
+
+# >>> config offer (install.sh runs these lines too) >>>
+starter_end='# === end of the starter set ==='
+
+# One line per action in a config read from stdin: key, name, what it does.
+list_actions() {
+    awk '
+        function value(line) { sub(/^[a-z]+ = "/, "", line); sub(/"$/, "", line); return line }
+        /^name = /        { name = value($0); if (!(name in seen)) { seen[name] = 1; order[++n] = name }
+                            if (length(name) > wide) wide = length(name) }
+        /^keybinding = /  { key[name] = value($0) }
+        /^description = / { if (!(name in what)) what[name] = value($0) }
+        END { for (i = 1; i <= n; i++) printf "  %-6s %-" wide "s  %s\n", key[order[i]], order[i], what[order[i]] }'
+}
+
+starter_of() { sed "/^$starter_end/,\$d" "$1"; }
+
+# offer_config FILE: with no config anywhere scout looks, show what FILE
+# offers and write the choice. Asks only when a person is at the terminal;
+# `curl | sh` has the script on stdin, so the answer comes from /dev/tty.
+offer_config() {
+    full="$1"
+    confdir="${XDG_CONFIG_HOME:-$HOME/.config}/scout"
+    dest="$confdir/config.toml"
+    for f in "$dest" "$HOME/.config/scout/config.toml" /etc/scout/config.toml; do
+        if [ -f "$f" ] && [ ! -L "$f" ]; then
+            echo "config: yours at $f is left as it is (to compare: $full)"
+            return 0
+        fi
+    done
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+        echo "config: $dest is not a regular file, so scout skips it; left as it is"
+        return 0
+    fi
+
+    choice="${SCOUT_CONFIG:-}"
+    case "$choice" in
+        ''|starter|full|none) ;;
+        *) echo "SCOUT_CONFIG is '$choice', not starter, full or none; no config written" >&2; return 1 ;;
+    esac
+    # A release from before the starter set has only the whole file.
+    has_starter=""
+    if grep -q "^$starter_end" "$full"; then has_starter=yes; fi
+
+    if [ -z "$choice" ] && [ -t 1 ] && (exec </dev/tty) 2>/dev/null; then
+        echo
+        echo "You have no scout config yet. Without one, Enter opens your editor, even on"
+        echo "a folder. A ready-made one gives you these keys:"
+        echo
+        if [ -n "$has_starter" ]; then
+            starter_of "$full" | list_actions
+            echo
+            echo "That is \"starter\". \"full\" adds search, more git, tests and builds for"
+            echo "Rust, Node, Python, Go, make and just, and fixes for what recon finds."
+            question="Use one? [y = starter, f = full, l = list full, N = not now] "
+        else
+            list_actions < "$full"
+            question="Use it? [y/N] "
+        fi
+        echo
+        while [ -z "$choice" ]; do
+            printf '%s' "$question"
+            answer=""
+            read -r answer </dev/tty || { echo; answer=n; }
+            case "$answer" in
+                [yYsS]*) choice=starter ;;
+                [fF]*) choice=full ;;
+                [lL]*) echo; list_actions < "$full"; echo ;;
+                ''|[nN]*) choice=none ;;
+            esac
+        done
+    fi
+
+    case "$choice" in
+        starter|full) ;;
+        *)
+            echo "no config at $dest. To use the ready-made one later:"
+            echo "  mkdir -p \"$confdir\" && cp \"$full\" \"$dest\""
+            return 0 ;;
+    esac
+    if [ -z "$has_starter" ]; then choice=full; fi
+    # noclobber: created here or not at all, never through a link.
+    if ! (umask 077 && mkdir -p "$confdir" && set -C && : > "$dest") 2>/dev/null; then
+        echo "could not create $dest; no config written" >&2
+        return 1
+    fi
+    if [ "$choice" = starter ]; then starter_of "$full" > "$dest"; else cat "$full" > "$dest"; fi
+    echo "config: wrote the $choice set to $dest"
+    echo "  the first \`scout\` lists what it can run and asks you to approve it: answer y"
+}
+# <<< config offer <<<
 
 # Everything that acts is in here, called by the last line: a download cut
 # short defines less than a whole function and so does nothing.
@@ -137,7 +230,6 @@ main() {
     else
         echo "installed: $got ($bindir/scout)"
     fi
-    echo "reference config: $sharedir/config.toml (yours, if any, is untouched)"
 
     # Shell integration, once. The marker is what `scout recon` scans for; a
     # block that sources an older location is rewritten to this one.
@@ -197,14 +289,8 @@ main() {
         *) [ -n "${path_set:-}" ] || echo "note: $bindir is not on your PATH; add: export PATH=\"$bindir:\$PATH\"" ;;
     esac
 
-    if [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/scout/config.toml" ]; then
-        cat <<MSG
-no config at ${XDG_CONFIG_HOME:-$HOME/.config}/scout/config.toml (built-in defaults work without one). To start from the reference:
-  mkdir -p ~/.config/scout && cp $sharedir/config.toml ~/.config/scout/config.toml
-  first launch shows a trust prompt for its actions; answer y.
-then: scout index ~/projects
-MSG
-    fi
+    offer_config "$sharedir/config.toml"
+    echo "next: scout index ~/projects (any folder you keep work in), then scout"
 }
 
 main "$@"
