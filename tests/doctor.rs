@@ -20,8 +20,13 @@ fn sandbox(name: &str) -> PathBuf {
 }
 
 fn doctor(dir: &Path) -> Output {
+    doctor_with(dir, &[])
+}
+
+fn doctor_with(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_scout"))
         .arg("doctor")
+        .args(args)
         .env("HOME", dir.join("home"))
         .env("XDG_CONFIG_HOME", dir.join("cfg"))
         .env("XDG_DATA_HOME", dir.join("data"))
@@ -129,7 +134,7 @@ fn symlinked_config_is_reported_not_silently_skipped() {
 fn secrets_in_the_environment_are_never_printed() {
     let dir = sandbox("secrets");
     let out = Command::new(env!("CARGO_BIN_EXE_scout"))
-        .arg("doctor")
+        .args(["doctor", "--full"])
         .env("HOME", dir.join("home"))
         .env("XDG_CONFIG_HOME", dir.join("cfg"))
         .env("XDG_DATA_HOME", dir.join("data"))
@@ -153,7 +158,7 @@ fn secrets_in_the_environment_are_never_printed() {
 fn terminal_escapes_never_reach_the_report() {
     let dir = sandbox("escapes");
     let out = Command::new(env!("CARGO_BIN_EXE_scout"))
-        .arg("doctor")
+        .args(["doctor", "--full"])
         .env("HOME", dir.join("home"))
         .env("XDG_CONFIG_HOME", dir.join("cfg"))
         .env("XDG_DATA_HOME", dir.join("data"))
@@ -195,7 +200,7 @@ fn a_wal_index_is_reported_truthfully() {
         .expect("index");
     assert!(indexed.status.success());
 
-    let out = doctor(&dir);
+    let out = doctor_with(&dir, &["--full"]);
     let text = stdout(&out);
 
     assert!(text.contains("journal"), "{text}");
@@ -204,7 +209,7 @@ fn a_wal_index_is_reported_truthfully() {
         "journal mode misreported on a healthy WAL index:\n{text}"
     );
     // The rows the indexer wrote must be visible to the diagnostic.
-    assert!(!text.contains("0 live"), "doctor cannot see the indexed rows:\n{text}");
+    assert!(!text.contains(" 0 searchable"), "doctor cannot see the indexed rows:\n{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -295,5 +300,25 @@ fn the_ignore_rules_in_force_are_named() {
     std::os::unix::fs::symlink(dir.join("elsewhere"), &file).unwrap();
     let text = line(&dir);
     assert!(text.trim_start().starts_with("warn") && text.contains("built in"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The first line is the verdict, and a config nobody approved yet says
+/// what to do about it rather than what a terminal is.
+#[test]
+fn an_unapproved_config_says_what_to_do() {
+    let dir = sandbox("unapproved");
+    std::fs::create_dir_all(dir.join("cfg/scout")).unwrap();
+    std::fs::write(
+        dir.join("cfg/scout/config.toml"),
+        "schema_version = 2\n[[action]]\nname = \"x\"\nsteps = [ { kind = \"print\", format = \"cd {path}\" } ]\n",
+    )
+    .unwrap();
+    let out = doctor(&dir);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    let first = text.lines().next().unwrap();
+    assert!(first.starts_with("scout ") && first.contains("1 thing to fix"), "{text}");
+    assert!(text.contains("not approved yet") && !text.contains("TTY"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }

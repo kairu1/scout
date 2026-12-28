@@ -61,7 +61,7 @@ fn indexing_stores_findings_and_recon_reports_them() {
     plant(&dir);
     let out = run(&dir, &["index", dir.join("tree").to_str().unwrap(), "--hidden"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(stdout(&out).contains("recon finding(s)"), "{}", stdout(&out));
+    assert!(stdout(&out).contains("3 paths need attention"), "{}", stdout(&out));
 
     let out = run(&dir, &["recon", "--format", "tsv"]);
     assert_eq!(out.status.code(), Some(1), "high findings exit 1:\n{}", stdout(&out));
@@ -86,6 +86,15 @@ fn indexing_stores_findings_and_recon_reports_them() {
     let human = stdout(&run(&dir, &["recon"]));
     assert!(human.contains("\ncritical\n"), "{human}");
     assert!(human.find("critical").unwrap() < human.find("\nhigh\n").unwrap(), "{human}");
+
+    // One kind: that kind only, in every format and in the exit code.
+    let suid = run(&dir, &["recon", "--check", "suid", "--format", "tsv"]);
+    assert_eq!(tsv_rows(&stdout(&suid)).len(), 1, "{}", stdout(&suid));
+    assert_eq!(suid.status.code(), Some(1));
+    let none = run(&dir, &["recon", "--check", "acl-present"]);
+    assert_eq!(none.status.code(), Some(0), "{}", stdout(&none));
+    assert_eq!(run(&dir, &["recon", "--check", "own-state-mode"]).status.code(), Some(0));
+    assert_eq!(run(&dir, &["recon", "--check", "nonsense"]).status.code(), Some(2));
 
     // Narrowed to the clean project, the world-writable dir is out of scope.
     let narrowed =
@@ -403,7 +412,7 @@ fn the_wrapper_is_located_in_rc_files_and_a_writable_rc_is_a_finding() {
     std::fs::write(home.join(".zshrc"), "setopt something\n").unwrap();
     chmod(&home.join(".zshrc"), 0o664);
 
-    let text = stdout(&run(&dir, &["recon"]));
+    let text = stdout(&run(&dir, &["recon", "--full"]));
     assert!(text.contains("wrapper: ~/.bashrc line 3"), "{text}");
     assert!(!text.contains("export X"), "rc contents are never reported: {text}");
     let tsv = stdout(&run(&dir, &["recon", "--format", "tsv"]));

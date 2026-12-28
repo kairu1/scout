@@ -14,6 +14,18 @@
   trash, and never touch yours. `scout doctor` names the rules in force.
 
 ### Changed
+- `scout recon` answers first: how much to fix, how much is minor, then one
+  entry per kind of finding with a few paths and the fix. Thousands of
+  paths with the same minor fact are one line. `--full` lists every path,
+  as before; `--check NAME` shows one kind.
+- `scout doctor` starts with a verdict and shows what matters or is wrong;
+  `--full` prints everything it checked, for a bug report.
+- `scout index` reports in one sentence, and mentions findings only when
+  they are high or critical.
+- Commands no longer print log lines around their answer.
+  `SCOUT_LOG=info` brings them back.
+- Help is one line per command and option with `-h`; `--help` says more.
+- The `tsv` formats and the exit codes are the same.
 - Without an ignore file the same rules apply, so the next `scout index`
   drops those folders from a tree walked with `--hidden`, and
   `node_modules` and the like from any tree. An empty ignore file brings

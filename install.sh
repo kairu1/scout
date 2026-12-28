@@ -52,7 +52,7 @@ cat <<MSG
 
 next steps:
   1. shell integration (makes Enter cd your shell); the marker lines let
-     \`scout recon\` report which rc file sources it:
+     \`scout recon --full\` say which rc file sources it:
        printf '\\n# >>> scout shell integration >>>\\nsource "%s"\\n# <<< scout shell integration <<<\\n' '$here/shell/scout.bash' >> '$default_rc'
   2. index something, then look at it:
        scout index ~/projects

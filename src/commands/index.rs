@@ -9,6 +9,7 @@
 //! ranking, the picker. Exposes: `index`, `walk_root`, `walk_known_root`,
 //! `walk_all`, `WalkRequest`.
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, RwLock};
@@ -20,11 +21,13 @@ use crate::index::ignored::IgnoreRules;
 use crate::index::roots::{self, Root, WalkFlags};
 use crate::index::walk::{walk, WalkConfig};
 use crate::index::write::{
-    batched_insert_with, InsertStats, MultiWalk, WriteOptions, DEFAULT_BATCH_SIZE,
+    batched_insert_with, InsertStats, MultiWalk, WriteOptions, DEFAULT_BATCH_SIZE, PURGE_AFTER_SECS,
 };
 use crate::platform::time::unix_now;
 use crate::platform::{signals, xdg};
-use crate::{index, locations, Error};
+use crate::ui::strip;
+use crate::words::{counted, thousands, tilde};
+use crate::{index, locations, search, Error};
 
 /// What `scout index` was asked to do with one path.
 pub struct WalkRequest {
@@ -121,24 +124,36 @@ fn ignore_rules() -> crate::Result<IgnoreRules> {
     IgnoreRules::load(&locations::ignore_chain()?, &xdg::home()?)
 }
 
-fn report_line(root: &Path, stats: &InsertStats, recon: bool) -> String {
-    format!(
-        "indexed {}: {} paths in {} batches (skipped {}, errors {}); generation {}{}{}",
-        root.display(),
-        stats.inserted,
-        stats.batches,
-        stats.skipped,
-        stats.errors,
-        stats.generation,
-        if recon { format!("; {} recon finding(s)", stats.findings) } else { String::new() },
-        if stats.completed {
-            ""
-        } else if stats.absent {
-            " NOT PRESENT - directory missing; prior generation still serves"
-        } else {
-            " INCOMPLETE - prior generation still serves"
-        }
-    )
+/// What a person wants to know after a walk: how much can be found now, and
+/// whether something there needs a look.
+fn report_line(conn: &Connection, root: &Path, stats: &InsertStats) -> crate::Result<String> {
+    let home = xdg::home()?;
+    let name = strip::clean(&tilde(root, Some(&home)));
+    if stats.absent {
+        return Ok(format!("{name}: NOT PRESENT, the folder is missing; its last index is kept"));
+    }
+    if !stats.completed {
+        return Ok(format!("{name}: INCOMPLETE, stopped before the end; its last index is kept"));
+    }
+    let (paths, serious) = search::root_counts(conn, root)?;
+    let mut line = format!("indexed {name}: {}", counted(paths, "path", "paths"));
+    let unread = (stats.skipped + stats.errors) as usize;
+    if unread > 0 {
+        line.push_str(&format!(", {} left out", thousands(unread)));
+    }
+    if serious > 0 {
+        let needs = if serious == 1 { "needs" } else { "need" };
+        let paths = counted(serious, "path", "paths");
+        line.push_str(&format!("\n  {paths} {needs} attention: scout recon"));
+    }
+    Ok(line)
+}
+
+/// Walking a home folder takes a moment; say so to someone watching.
+fn announce(root: &Path) {
+    if std::io::stderr().is_terminal() {
+        eprintln!("indexing {} ...", strip::clean(&root.display().to_string()));
+    }
 }
 
 /// `scout index` with its arguments already reduced to intent.
@@ -158,12 +173,18 @@ pub fn index(path: Option<PathBuf>, flags: WalkFlags, forget: bool) -> crate::Re
             });
             match roots::forget(&conn, &canonical, unix_now())? {
                 Some(rows) => {
-                    println!("forgot {}: {rows} paths tombstoned", canonical.display());
+                    println!(
+                        "forgot {}: {} no longer found; the files are untouched, and their \
+                         history is kept for {} days in case you index them again",
+                        strip::clean(&tilde(&canonical, Some(&xdg::home()?))),
+                        counted(rows as usize, "path is", "paths are"),
+                        PURGE_AFTER_SECS / 86_400
+                    );
                     0
                 }
                 None => {
                     eprintln!(
-                        "scout: {} is not a root; `scout doctor` lists them",
+                        "scout: {} is not an indexed tree; `scout doctor` lists them",
                         canonical.display()
                     );
                     1
@@ -177,17 +198,17 @@ pub fn index(path: Option<PathBuf>, flags: WalkFlags, forget: bool) -> crate::Re
             })
         }
         (Some(path), false) => {
+            announce(&path);
             let request = WalkRequest { path, flags, progress: None };
             let (root, stats) = walk_root(&mut conn, &request)?;
-            println!("{}", report_line(&root.path, &stats, root.recon));
+            println!("{}", report_line(&conn, &root.path, &stats)?);
             u8::from(!stats.completed)
         }
         (None, false) => {
-            let roots = roots::list(&conn)?;
+            announce(Path::new("every tree"));
             let report = walk_all(&mut conn, None, None)?;
             for (path, stats) in &report.walks {
-                let recon = roots.iter().find(|r| r.path == *path).is_none_or(|r| r.recon);
-                println!("{}", report_line(path, stats, recon));
+                println!("{}", report_line(&conn, path, stats)?);
             }
             u8::from(!report.all_completed())
         }

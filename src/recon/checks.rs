@@ -120,6 +120,26 @@ impl Check {
         }
     }
 
+    /// What to do about it, where one command settles it. The same fixes
+    /// the reference config offers as actions.
+    pub fn fix(&self) -> Option<&'static str> {
+        match self {
+            Check::SecretExposed => Some("chmod 600 FILE, or 700 for a .ssh folder"),
+            Check::WorldWritableDir | Check::WorldWritableFile => Some("chmod o-w PATH"),
+            Check::GroupWritable => Some("chmod g-w PATH"),
+            Check::Suid => Some("chmod u-s FILE"),
+            Check::SgidFile => Some("chmod g-s FILE"),
+            Check::EntrypointChanged => {
+                Some("read the change; if it is yours, scout recon baseline PATH")
+            }
+            Check::ForeignOwner
+            | Check::SgidDir
+            | Check::RecentForeignWrite
+            | Check::SymlinkEscape
+            | Check::AclPresent => None,
+        }
+    }
+
     /// Whether the check costs only the `lstat` the walker already paid
     /// for, and so may run at index time. The symlink check costs a
     /// `readdir` per directory (the index holds canonical paths, so a link

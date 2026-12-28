@@ -103,7 +103,9 @@ declared in one module and checked against East Asian Ambiguous width.
 
 `scout recon` answers: how safe are the paths scout indexes, who else can
 edit them, and what can be done. It runs over the rows in the index and
-reports at three severities, `low`, `high`, `critical`. Credential-shaped
+reports at three severities, `low`, `high`, `critical`. By default it
+sums up each kind of finding; `--full` lists every path and `--check NAME`
+those of one kind. Credential-shaped
 names are recorded on every walk whether or not hidden files are
 candidates and whether or not git or your ignore file leaves them out, so
 a loose `.env` is a finding without `--hidden`; a search never offers such
@@ -153,7 +155,7 @@ shell rc files (`~/.bashrc`, `~/.bash_profile`, `~/.bash_login`,
 `~/.zshrc`, `~/.profile`,
 `~/.config/fish/config.fish`): one that others can edit is a finding on
 its own, and the one holding the installer's marker line is named with
-its line number. The path on a line that sources `scout.bash` is followed;
+its line number by `--full`. The path on a line that sources `scout.bash` is followed;
 nothing else in the file is used or reported. zsh's `ZDOTDIR` is honoured.
 
 Recon judges permission bits and names, never file contents. Content

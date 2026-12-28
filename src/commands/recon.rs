@@ -6,20 +6,31 @@ use std::path::{Path, PathBuf};
 use super::{logging, open_default_db};
 use crate::platform::time::unix_now;
 use crate::recon::checks::Context;
-use crate::recon::report::Since;
+use crate::recon::report::{Since, OWN_CHECKS};
 use crate::recon::{run, store, Check, Report, Severity};
 use crate::{config, index, locations, platform, Error};
 
-/// The report. `path` narrows to one tree; `fail_on` sets the severity
-/// that makes the exit code 1; `all` shows accepted findings too;
-/// `since_last` narrows to findings first seen after the previous run.
-pub fn recon(
-    path: Option<PathBuf>,
-    format: &str,
-    fail_on: &str,
-    all: bool,
-    since_last: bool,
-) -> crate::Result<u8> {
+/// What to report and how.
+pub struct ReconArgs {
+    /// One tree only.
+    pub path: Option<PathBuf>,
+    /// One check only.
+    pub check: Option<String>,
+    pub format: String,
+    /// The severity that makes the exit code 1.
+    pub fail_on: String,
+    /// Every finding on its own line instead of a summary by kind.
+    pub full: bool,
+    /// Accepted findings too, which only a full listing can show.
+    pub all: bool,
+    /// Only findings first seen after the previous run.
+    pub since_last: bool,
+}
+
+/// The report.
+pub fn recon(args: ReconArgs) -> crate::Result<u8> {
+    let ReconArgs { path, check, format, fail_on, full, all, since_last } = args;
+    let (format, fail_on) = (format.as_str(), fail_on.as_str());
     if !matches!(format, "human" | "tsv") {
         return Err(Error::UnknownFormat { given: format.to_string(), wanted: "human|tsv" });
     }
@@ -29,6 +40,11 @@ pub fn recon(
             wanted: "low|high|critical",
         });
     };
+    if let Some(name) = &check {
+        if !OWN_CHECKS.iter().any(|(own, _)| own == name) {
+            check_named(name)?;
+        }
+    }
     logging::init(logging::Sink::Stderr);
     let home = platform::xdg::home()?;
     let conn = open_default_db()?;
@@ -46,6 +62,9 @@ pub fn recon(
 
     let mut findings =
         store::load(&conn, under.as_deref().map(|p| p.to_str().unwrap_or_default()))?;
+    if stats.paths == 0 {
+        eprintln!("scout: nothing is indexed there yet: scout index PATH");
+    }
     let since = if since_last {
         // Own-state findings are computed fresh and carry no first-seen
         // time, so the "new" view is about stored findings only.
@@ -56,7 +75,7 @@ pub fn recon(
     } else {
         None
     };
-    let (own_state, wrapper_sites) = match (&under, since_last) {
+    let (mut own_state, mut wrapper_sites) = match (&under, since_last) {
         // A narrowed run is about that tree, not about scout itself.
         (Some(_), _) | (None, true) => (Vec::new(), Vec::new()),
         (None, false) => {
@@ -73,10 +92,17 @@ pub fn recon(
             )
         }
     };
-    let report = Report { findings, own_state, wrapper_sites, show_accepted: all, since };
+    if let Some(name) = &check {
+        findings.retain(|f| f.check.name() == name);
+        own_state.retain(|f| f.check == name);
+        wrapper_sites.clear();
+    }
+    let paths = stats.paths;
+    let report = Report { findings, own_state, wrapper_sites, show_accepted: all, since, paths };
     match format {
         "tsv" => print!("{}", report.render_tsv()),
-        _ => print!("{}", report.render(home.to_str())),
+        _ if full || all || check.is_some() => print!("{}", report.render_full(Some(&home))),
+        _ => print!("{}", report.render_summary(Some(&home))),
     }
     let code = report.exit_code(threshold);
     let _ = index::recovery::shutdown(conn);

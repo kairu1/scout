@@ -19,6 +19,7 @@ CLI. Read the module tree top to bottom and you have the system.
 | `ui` | the picker: state, event loop, looking into a folder on disk, layout, glyphs, the strip rule, the terminal | executing actions, the database |
 | `tmux` | detecting tmux, translating named pane operations to argv, and launching the session a `scout -s` runs inside | the picker, actions |
 | `commands` | one function per subcommand, returning a contract exit code or an error | clap, `exit()` |
+| `words` | how numbers, counts and paths under home are written in output for a person | machine-readable formats |
 | `error` | the one error type, its exit code and its hint | printing |
 
 A test enforces that only `platform/` imports `std::os::unix`,

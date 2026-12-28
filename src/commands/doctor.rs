@@ -4,7 +4,7 @@
 use super::logging;
 use crate::Error;
 
-pub fn doctor(format: &str) -> crate::Result<u8> {
+pub fn doctor(format: &str, full: bool) -> crate::Result<u8> {
     if !matches!(format, "human" | "tsv") {
         return Err(Error::UnknownFormat { given: format.to_string(), wanted: "human|tsv" });
     }
@@ -12,7 +12,8 @@ pub fn doctor(format: &str) -> crate::Result<u8> {
     let report = crate::doctor::report();
     match format {
         "tsv" => print!("{}", report.render_tsv()),
-        _ => print!("{}", report.render()),
+        _ if full => print!("{}", report.render()),
+        _ => print!("{}", report.render_summary()),
     }
     Ok(report.exit_code())
 }

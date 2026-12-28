@@ -838,3 +838,32 @@ fn the_terminal_notes_match_the_code() {
         assert!(doc.contains(&format!("`{value}`")), "configuration.md lacks `{value}`");
     }
 }
+
+/// The fix recon prints and the fix the reference config offers for the
+/// same finding are one piece of advice; and every name `recon` prints for
+/// scout's own files has a meaning beside it.
+#[test]
+fn the_fix_recon_names_is_the_one_the_config_offers() {
+    use scout::recon::{report::OWN_CHECKS, ALL_CHECKS};
+    let config = include_str!("../examples/config.toml");
+    let mut offered = 0;
+    for action in config.split("[[action]]") {
+        let Some(rest) = action.split("when = { finding = \"").nth(1) else { continue };
+        let name = rest.split('"').next().unwrap();
+        let mode = action.split("argv = [\"chmod\", \"").nth(1).expect("a chmod");
+        let mode = mode.split('"').next().unwrap();
+        let check = ALL_CHECKS.iter().find(|c| c.name() == name).expect("a check");
+        let fix = check.fix().unwrap_or_default();
+        assert!(fix.starts_with(&format!("chmod {mode} ")), "{name}: {fix} is not {mode}");
+        offered += 1;
+    }
+    assert!(offered >= 5, "{offered}");
+    let run = include_str!("../src/recon/run.rs");
+    for (name, _) in OWN_CHECKS {
+        assert!(run.contains(&format!("\"{name}\"")), "{name} is no longer reported");
+    }
+    let named = run.matches("\"own-").count();
+    let known: usize =
+        OWN_CHECKS.iter().map(|(n, _)| run.matches(&format!("\"{n}\"")).count()).sum();
+    assert_eq!(named, known, "a check on scout's own files has no meaning listed");
+}

@@ -333,3 +333,23 @@ fn the_ignore_file_decides_what_an_index_holds() {
     assert_eq!(found(), text, "the last good index still serves");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An answer is not wrapped in log lines, unless they were asked for.
+#[test]
+fn a_command_that_works_says_nothing_on_stderr() {
+    let dir = sandbox("quiet");
+    let tree = dir.join("tree");
+    let out = run(&dir, &["index", tree.to_str().unwrap()]);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert!(stdout(&out).ends_with("tree: 1 path\n"), "{}", stdout(&out));
+    for args in [vec!["recon"], vec!["doctor"], vec!["query", "tree"]] {
+        let out = run(&dir, &args);
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+    }
+    let mut asked = Command::new(env!("CARGO_BIN_EXE_scout"));
+    asked.args(["recon"]).env("SCOUT_LOG", "info").env("HOME", dir.join("home"));
+    asked.env("XDG_DATA_HOME", dir.join("data")).env("XDG_STATE_HOME", dir.join("state"));
+    let out = asked.output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("recon.scan"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

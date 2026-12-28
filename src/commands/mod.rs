@@ -25,7 +25,7 @@ pub use open_db::open_db;
 pub use pane_run::pane_run;
 pub use picker::{picker, PickerArgs};
 pub use query::query;
-pub use recon::recon;
+pub use recon::{recon, ReconArgs};
 
 use rusqlite::Connection;
 

@@ -16,6 +16,7 @@
 //! - `ui`: the picker.
 //! - `tmux`: named pane operations translated to tmux commands.
 //! - `commands`: what each subcommand does, as plain functions.
+//! - `words`: how numbers and paths are written for a person.
 //! - `error`: the one error type and how it becomes an exit code.
 
 pub mod actions;
@@ -31,6 +32,7 @@ pub mod recon;
 pub mod search;
 pub mod tmux;
 pub mod ui;
+pub mod words;
 
 pub use error::Error;
 

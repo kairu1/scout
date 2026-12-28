@@ -57,6 +57,10 @@ pub fn query(query: &str, limit: usize, format: &str, print0: bool) -> crate::Re
             _ => println!("{}", render(&ranked.path)),
         }
     }
+    // A person sees that nothing matched; a script has the exit code.
+    if results.is_empty() && to_terminal {
+        eprintln!("nothing matches '{}'", crate::ui::strip::clean(query));
+    }
     let _ = index::recovery::shutdown(conn);
     // An exit code that never varies carries no information.
     Ok(if results.is_empty() { 1 } else { 0 })

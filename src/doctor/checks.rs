@@ -2,11 +2,13 @@
 
 use std::path::Path;
 
-use super::{tilde, Check, Level, Section};
+use super::{Check, Level, Section};
 use crate::config::loader;
 use crate::index::ignored::IgnoreRules;
 use crate::locations;
 use crate::platform::xdg;
+use crate::words::{thousands, tilde};
+use crate::Error;
 
 /// What a path is, for a discovery-chain line. Symlinks matter here:
 /// discovery refuses to follow one, so a symlinked config silently falls
@@ -101,6 +103,12 @@ pub(super) fn config_section(home: Option<&Path>) -> Section {
                 }
             }
         }
+        // Scout asks when someone is there to answer; a report never does.
+        Err(Error::TrustRequiresTty { .. }) => checks.push(Check::new(
+            "load",
+            Level::Fail,
+            "not approved yet: run `scout` in a terminal, read what it can run, answer y",
+        )),
         Err(err) => checks.push(Check::new("load", Level::Fail, err.to_string())),
     }
 
@@ -257,7 +265,14 @@ pub(super) fn index_section(home: Option<&Path>) -> Section {
         Ok((rows, live)) => checks.push(Check::new(
             "paths",
             if live > 0 { Level::Ok } else { Level::Warn },
-            format!("{live} live, {rows} total"),
+            match rows - live {
+                0 => format!("{} searchable", thousands(live as usize)),
+                kept => format!(
+                    "{} searchable, {} gone and kept for their history",
+                    thousands(live as usize),
+                    thousands(kept as usize)
+                ),
+            },
         )),
         Err(err) => {
             checks.push(Check::new("paths", Level::Fail, format!("cannot count paths: {err}")));
@@ -310,6 +325,7 @@ pub(super) fn index_section(home: Option<&Path>) -> Section {
                     "never completed a walk".to_string()
                 });
                 let path: String = r.get(0)?;
+                let path = tilde(Path::new(&path), home);
                 Ok((generation, format!("{path} ({})", flags.join(", "))))
             })?
             .collect()

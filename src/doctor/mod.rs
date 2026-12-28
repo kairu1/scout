@@ -2,8 +2,8 @@
 //! startup. Which config won discovery, whether it is trusted, what the
 //! index holds, how the environment reads.
 //!
-//! Owns: the report model (`Report`, `Section`, `Check`, `Level`), both
-//! renderings, and the `~` collapse for paths.
+//! Owns: the report model (`Report`, `Section`, `Check`, `Level`) and its
+//! three renderings: the summary, everything, and TSV.
 //! Refuses to: prompt, create, migrate, re-trust, repair, or open the
 //! index through the normal open path (which does all of those). It
 //! prints a closed allowlist of environment variables, never the
@@ -12,9 +12,19 @@
 
 mod checks;
 
-use std::path::Path;
+use crate::words::counted;
 
 pub use checks::ENV_ALLOWLIST;
+
+/// What the summary shows even when it is ok: section, check, and the word
+/// a person knows it by.
+const HEADLINES: [(&str, &str, &str); 5] = [
+    ("config", "resolved", "config"),
+    ("config", "load", "actions"),
+    ("config", "ignore", "ignore"),
+    ("index", "paths", "paths"),
+    ("index", "roots", "trees"),
+];
 
 /// Severity of one check. Only `Fail` affects the exit code: a missing
 /// index is the correct state on a fresh machine, not a broken one.
@@ -101,6 +111,34 @@ impl Report {
         out
     }
 
+    /// The verdict, the facts asked about most, and whatever is not ok.
+    pub fn render_summary(&self) -> String {
+        let count = |level| self.checks().filter(|(_, c)| c.level == level).count();
+        let (broken, odd) = (count(Level::Fail), count(Level::Warn));
+        let things = |n| counted(n, "thing", "things");
+        let verdict = match (broken, odd) {
+            (0, 0) => "all good".to_string(),
+            (0, _) => format!("works, {} to look at", things(odd)),
+            (_, 0) => format!("{} to fix", things(broken)),
+            _ => format!("{} to fix, {odd} more to look at", things(broken)),
+        };
+        let mut out = format!("scout {}: {verdict}\n\n", env!("CARGO_PKG_VERSION"));
+        for (title, check) in self.checks() {
+            let headline = HEADLINES.iter().find(|(t, name, _)| *t == title && *name == check.name);
+            if headline.is_none() && check.level == Level::Ok {
+                continue;
+            }
+            let label = headline.map_or(check.name.as_str(), |(_, _, label)| label);
+            out.push_str(&format!("  {:<5} {label:<10} {}\n", check.level.as_str(), check.detail));
+        }
+        out.push_str("\neverything it checked: scout doctor --full\n");
+        out
+    }
+
+    fn checks(&self) -> impl Iterator<Item = (&'static str, &Check)> {
+        self.sections.iter().flat_map(|s| s.checks.iter().map(move |c| (s.title, c)))
+    }
+
     pub fn render(&self) -> String {
         let width = self
             .sections
@@ -126,25 +164,6 @@ impl Report {
     }
 }
 
-/// Replace a leading `$HOME` with `~`: a username is not diagnostic
-/// information and this output is meant to leave the machine.
-pub(crate) fn tilde(path: &Path, home: Option<&Path>) -> String {
-    let text = path.display().to_string();
-    match home {
-        Some(h) if !h.as_os_str().is_empty() => {
-            let h = h.display().to_string();
-            if text == h {
-                "~".to_string()
-            } else if let Some(rest) = text.strip_prefix(&format!("{h}/")) {
-                format!("~/{rest}")
-            } else {
-                text
-            }
-        }
-        _ => text,
-    }
-}
-
 /// Gather the full report. Read-only: nothing here prompts, writes, or
 /// mutates state.
 pub fn report() -> Report {
@@ -164,7 +183,6 @@ pub fn report() -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn exit_code_fails_only_on_fail() {
@@ -191,15 +209,24 @@ mod tests {
         assert_eq!(report.exit_code(), 1);
     }
 
+    /// Ok is only worth a line where people look for it; anything else
+    /// always is. A headline that no check carries would go unseen.
     #[test]
-    fn tilde_collapses_only_a_real_home_prefix() {
-        let home = PathBuf::from("/home/agent");
-        assert_eq!(tilde(Path::new("/home/agent"), Some(&home)), "~");
-        assert_eq!(tilde(Path::new("/home/agent/p/x"), Some(&home)), "~/p/x");
-        // A sibling that merely shares the prefix must not collapse.
-        assert_eq!(tilde(Path::new("/home/agentx/f"), Some(&home)), "/home/agentx/f");
-        assert_eq!(tilde(Path::new("/etc/scout"), Some(&home)), "/etc/scout");
-        assert_eq!(tilde(Path::new("/home/agent/p"), None), "/home/agent/p");
+    fn the_summary_shows_headlines_and_whatever_is_not_ok() {
+        let report = Report {
+            sections: vec![Section {
+                title: "index",
+                checks: vec![
+                    Check::new("paths", Level::Ok, "3 live"),
+                    Check::new("journal", Level::Ok, "wal"),
+                    Check::new("integrity", Level::Fail, "malformed"),
+                ],
+            }],
+        };
+        let text = report.render_summary();
+        assert!(text.contains("1 thing to fix"), "{text}");
+        assert!(text.contains("3 live") && text.contains("FAIL  integrity"), "{text}");
+        assert!(!text.contains("journal"), "{text}");
     }
 
     #[test]

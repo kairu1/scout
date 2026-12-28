@@ -6,7 +6,7 @@
 //! pipeline that blends match quality with frecency.
 //! Refuses to know about: the schema beyond its SELECTs, drawing,
 //! executing. The matcher sits behind a trait so it can be swapped.
-//! Exposes: `index_state`, `load_candidates`, `row_at`, `search`, `CandidateRow`,
+//! Exposes: `index_state`, `load_candidates`, `row_at`, `root_counts`, `search`, `CandidateRow`,
 //! `Ranked`, `IndexState`.
 
 pub mod matcher;
@@ -98,6 +98,20 @@ pub fn index_state(conn: &Connection) -> Result<IndexState> {
         return Ok(IndexState::FirstScanInProgress { rows_so_far: rows });
     }
     Ok(IndexState::Empty)
+}
+
+/// For one tree: how many paths a search can find, and how many paths,
+/// findable or not, carry a high or critical finding nobody accepted.
+pub fn root_counts(conn: &Connection, root: &std::path::Path) -> Result<(usize, usize)> {
+    let counts: (i64, i64) = conn.query_row(
+        &format!(
+            "SELECT count(*) FILTER (WHERE p.candidate = 1),
+                    count(*) FILTER (WHERE p.worst_finding >= 2) {LIVE_ROWS} AND r.path = :root"
+        ),
+        rusqlite::named_params! { ":root": root.display().to_string() },
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok((counts.0 as usize, counts.1 as usize))
 }
 
 /// Every non-tombstoned candidate row at its root's current generation.

@@ -7,21 +7,34 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "scout", about = "Fast project finder and action launcher", version)]
+#[command(
+    name = "scout",
+    about = "Find a project or file, and do something with it",
+    after_help = "Getting started:\n  scout index ~/projects   make a folder searchable\n  \
+                  scout                    open the picker, type, press Enter\n  \
+                  scout doctor             when something seems wrong\n\n\
+                  'scout COMMAND --help' says more about each command.",
+    version
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Cmd>,
-    /// Stay in the picker after an action instead of exiting. Actions that
-    /// print a command for your shell still end the session, and are
-    /// marked in the picker. `[scout] session = true` sets this by default.
+    /// Stay in the picker after an action.
+    ///
+    /// Actions that print a command for your shell still end the session,
+    /// and are marked in the picker. `[scout] session = true` sets this by
+    /// default.
     #[arg(short = 's', long)]
     session: bool,
-    /// Write printed commands to this file instead of stdout. The shell
-    /// wrapper passes a temporary file so that children keep stdout.
+    /// Write printed commands to FILE, for the shell function.
+    ///
+    /// The shell function passes a temporary file so that programs started
+    /// from the picker keep stdout.
     #[arg(long, value_name = "FILE")]
     print_to: Option<PathBuf>,
-    /// Run this session in the current terminal without tmux, even when
-    /// tmux is installed (`[scout] tmux = "never"` for one run).
+    /// Run this session without tmux.
+    ///
+    /// The same as `[scout] tmux = "never"`, for one run.
     #[arg(long)]
     no_tmux: bool,
     /// The picker was started by scout's own tmux launch; on exit,
@@ -32,72 +45,113 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Walk a tree into the index (streaming, gitignore-aware). With no
-    /// path, walk every indexed tree again the way it was walked before.
-    /// A path inside an indexed tree re-walks that tree; a new path adds
-    /// a tree; a path that would contain one is refused.
+    /// Make a folder searchable, or refresh what is indexed.
+    ///
+    /// With a folder, adds it, or walks it again if it is known. Without
+    /// one, walks every indexed tree again the way it was walked before.
+    /// What git ignores and what your ignore file names stay out. A folder
+    /// that contains an indexed tree is refused.
     Index {
+        /// The folder.
         path: Option<PathBuf>,
-        /// Include hidden entries (remembered for this tree).
+        /// Include hidden files; remembered for this tree.
         #[arg(long, overrides_with = "no_hidden", requires = "path")]
         hidden: bool,
-        /// Stop including hidden entries for this tree.
+        /// Leave hidden files out again.
         #[arg(long, overrides_with = "hidden", requires = "path")]
         no_hidden: bool,
-        /// Follow symlinks while walking (remembered for this tree).
+        /// Go through symlinks; remembered for this tree.
         #[arg(long, overrides_with = "no_follow", requires = "path")]
         follow: bool,
-        /// Stop following symlinks for this tree.
+        /// Stop going through symlinks.
         #[arg(long, overrides_with = "follow", requires = "path")]
         no_follow: bool,
-        /// Skip the cheap recon checks (ownership, mode, special bits,
-        /// exposed secrets) that otherwise run on every path as it is
-        /// indexed. Remembered for this tree.
+        /// Skip the safety checks; remembered for this tree.
+        ///
+        /// They look at owner and permissions of every path as it is
+        /// indexed; `scout recon` reports them.
         #[arg(long, overrides_with = "recon", requires = "path")]
         no_recon: bool,
-        /// Run the cheap recon checks again for a tree that opted out.
+        /// Do the safety checks again.
         #[arg(long, overrides_with = "no_recon", requires = "path")]
         recon: bool,
-        /// Drop the tree at PATH from the index. Its rows keep their
-        /// history for a while and come back if the tree is indexed again.
+        /// Take the tree out of the index; your files are not touched.
+        ///
+        /// How often you used its paths is kept for a while and comes back
+        /// if you index it again.
         #[arg(long, requires = "path")]
         forget: bool,
     },
-    /// Open (and if needed recover) an index DB, print its vitals.
-    OpenDb { path: PathBuf },
-    /// Print the state scout resolves at startup: config discovery,
-    /// trust, index, environment. Read-only; never prompts.
-    Doctor {
-        /// `human` (default) or `tsv`.
-        #[arg(long, default_value = "human")]
+    /// Search and print the matches, best first.
+    ///
+    /// Exits 1 when nothing matched.
+    Query {
+        /// What to look for.
+        query: String,
+        /// The most matches to print.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// `paths`, or `tsv`: rank, visits, path.
+        #[arg(long, default_value = "paths")]
         format: String,
+        /// End each path with NUL, for `xargs -0`.
+        #[arg(long)]
+        print0: bool,
     },
-    /// Report who else can edit the indexed paths and what is exposed:
-    /// ownership, modes, special bits, credential files, symlink escapes,
-    /// ACLs, changed entry points. Exits 1 when a finding at or above
-    /// --fail-on is present and not accepted. Reports; never repairs.
+    /// Check who else can read or change your files.
+    ///
+    /// Looks at owners, permissions, credential files, links that lead out,
+    /// ACLs and changed entry points of what is indexed. Prints a summary
+    /// by kind of finding, worst first, and never changes anything. Exits 1
+    /// when a finding at or above --fail-on is not accepted.
     #[command(args_conflicts_with_subcommands = true, subcommand_precedence_over_arg = true)]
     Recon {
         #[command(subcommand)]
         cmd: Option<ReconCmd>,
-        /// Report on one tree only (default: the whole index).
+        /// Only this folder.
         path: Option<PathBuf>,
-        /// `human` (default) or `tsv`: severity, check, first seen, last
-        /// seen, accepted, path, detail.
-        #[arg(long, default_value = "human")]
-        format: String,
-        /// Severity that makes the exit code 1: `low`, `high` (default) or
-        /// `critical`.
-        #[arg(long, default_value = "high")]
-        fail_on: String,
-        /// Show accepted findings too.
+        /// Every path, not a summary.
         #[arg(long)]
-        all: bool,
-        /// Only findings first seen after the previous `scout recon`
-        /// run. Exits 1 when one of them is at or above --fail-on, so a
-        /// script can branch on "anything new".
+        full: bool,
+        /// Only this kind of finding, every path of it.
+        #[arg(long, value_name = "NAME")]
+        check: Option<String>,
+        /// Only what appeared since the last run.
+        ///
+        /// Exits 1 when some of it is at or above --fail-on, so a script
+        /// can ask for anything new.
         #[arg(long)]
         since_last: bool,
+        /// Every path, and the findings you accepted.
+        #[arg(long)]
+        all: bool,
+        /// Exit 1 from this severity on: `low`, `high` or `critical`.
+        #[arg(long, value_name = "SEVERITY", default_value = "high")]
+        fail_on: String,
+        /// `human`, or `tsv` for scripts.
+        ///
+        /// The TSV fields: severity, check, first seen, last seen,
+        /// accepted, path, detail.
+        #[arg(long, default_value = "human")]
+        format: String,
+    },
+    /// Say whether scout is set up right, and what is not.
+    ///
+    /// Looks at the config, its approval, the index and the environment.
+    /// Never asks and never changes anything. Exits 1 when something is
+    /// broken.
+    Doctor {
+        /// Everything it checked, for a bug report.
+        #[arg(long)]
+        full: bool,
+        /// `human`, or `tsv` for scripts.
+        #[arg(long, default_value = "human")]
+        format: String,
+    },
+    /// Open an index file and print its size; recovers a damaged one.
+    OpenDb {
+        /// The file.
+        path: PathBuf,
     },
     /// Run a command in a directory, then become a shell there. What tmux
     /// starts in a pane scout opened; not meant to be typed.
@@ -108,39 +162,37 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         argv: Vec<String>,
     },
-    /// Rank candidates for a query and print them, best first.
-    /// Exits 1 when nothing matched.
-    Query {
-        query: String,
-        #[arg(long, default_value_t = 20)]
-        limit: usize,
-        /// `paths` (default) or `tsv`: rank, visits, path. Path last,
-        /// so an embedded tab cannot shift a field.
-        #[arg(long, default_value = "paths")]
-        format: String,
-        /// Separate paths with NUL instead of newline, for `xargs -0`.
-        #[arg(long)]
-        print0: bool,
-    },
 }
 
 #[derive(Subcommand)]
 enum ReconCmd {
-    /// Mark a finding as expected. It stays hidden until the underlying
-    /// fact (mode, owner, link target) changes.
+    /// Mark a finding as meant to be so.
+    ///
+    /// It stays hidden until what it is about (permissions, owner, link
+    /// target) changes.
     Accept {
+        /// The path it is on.
         path: PathBuf,
-        /// The check name as printed by `scout recon`.
+        /// Its name, such as `group-writable`.
         check: String,
+        /// Why it is fine.
         #[arg(long)]
         reason: String,
     },
-    /// Remove an accepted exception.
-    Revoke { path: PathBuf, check: String },
-    /// Record the project's executable entry points (Makefile, package.json,
-    /// Cargo.toml, shell scripts, git hooks) so `scout recon` can report
-    /// when one changes.
-    Baseline { path: PathBuf },
+    /// Take back an acceptance.
+    Revoke {
+        /// The path it is on.
+        path: PathBuf,
+        /// Its name.
+        check: String,
+    },
+    /// Record a project's entry points, to be told when one changes.
+    ///
+    /// Makefile, package.json, Cargo.toml, shell scripts and git hooks.
+    Baseline {
+        /// The project's folder.
+        path: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -181,12 +233,20 @@ fn main() -> ExitCode {
         Some(Cmd::Recon { cmd: Some(ReconCmd::Baseline { path }), .. }) => {
             scout::commands::recon::baseline(&path)
         }
-        Some(Cmd::Recon { cmd: None, path, format, fail_on, all, since_last }) => {
-            scout::commands::recon(path, &format, &fail_on, all, since_last)
+        Some(Cmd::Recon { cmd: None, path, full, check, since_last, all, fail_on, format }) => {
+            scout::commands::recon(scout::commands::ReconArgs {
+                path,
+                check,
+                format,
+                fail_on,
+                full,
+                all,
+                since_last,
+            })
         }
         Some(Cmd::PaneRun { cwd, argv }) => scout::commands::pane_run(&cwd, &argv),
         Some(Cmd::OpenDb { path }) => scout::commands::open_db(path),
-        Some(Cmd::Doctor { format }) => scout::commands::doctor(&format),
+        Some(Cmd::Doctor { full, format }) => scout::commands::doctor(&format, full),
         Some(Cmd::Query { query, limit, format, print0 }) => {
             scout::commands::query(&query, limit, &format, print0)
         }

@@ -34,11 +34,16 @@ fn warn_on_bare_non_level(spec: &str) {
 }
 
 /// The filter from `SCOUT_LOG` (a `tracing` directive: `debug`,
-/// `scout::index=trace`, ...). Default `info`. Scout-specific rather than
+/// `scout::index=trace`, ...), else the sink's own level. Scout-specific rather than
 /// `RUST_LOG` on purpose: a developer with `RUST_LOG=debug` exported for
 /// another tool should not have scout start writing to their log file.
-fn filter() -> tracing_subscriber::EnvFilter {
-    const DEFAULT: &str = "info";
+fn filter(sink: Sink) -> tracing_subscriber::EnvFilter {
+    // On stderr a log line sits in the middle of the answer, so only what
+    // went wrong is worth one; a file can hold the routine.
+    let default = match sink {
+        Sink::Stderr => "warn",
+        Sink::StateFile => "info",
+    };
     match std::env::var("SCOUT_LOG") {
         Ok(spec) if !spec.is_empty() => match tracing_subscriber::EnvFilter::try_new(&spec) {
             Ok(filter) => {
@@ -47,12 +52,12 @@ fn filter() -> tracing_subscriber::EnvFilter {
             }
             Err(err) => {
                 eprintln!(
-                    "scout: SCOUT_LOG=`{spec}` is not a valid filter ({err}); using `{DEFAULT}`"
+                    "scout: SCOUT_LOG=`{spec}` is not a valid filter ({err}); using `{default}`"
                 );
-                tracing_subscriber::EnvFilter::new(DEFAULT)
+                tracing_subscriber::EnvFilter::new(default)
             }
         },
-        _ => tracing_subscriber::EnvFilter::new(DEFAULT),
+        _ => tracing_subscriber::EnvFilter::new(default),
     }
 }
 
@@ -69,7 +74,7 @@ pub fn init(sink: Sink) {
                         .open(dir.join("scout.log"))
                     {
                         let _ = tracing_subscriber::fmt()
-                            .with_env_filter(filter())
+                            .with_env_filter(filter(sink))
                             .with_writer(std::sync::Mutex::new(file))
                             .with_ansi(false)
                             .try_init();
@@ -79,7 +84,7 @@ pub fn init(sink: Sink) {
         }
         Sink::Stderr => {
             let _ = tracing_subscriber::fmt()
-                .with_env_filter(filter())
+                .with_env_filter(filter(sink))
                 .with_writer(std::io::stderr)
                 .try_init();
         }

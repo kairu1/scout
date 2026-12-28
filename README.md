@@ -260,7 +260,8 @@ The full reference is [`docs/configuration.md`](docs/configuration.md).
 ## Recon
 
 ```sh
-scout recon                       # who else can edit what you indexed
+scout recon                       # who else can edit what you indexed: a summary
+scout recon --full                # every path; --check NAME for one kind of finding
 scout recon ~/projects/api        # one tree
 scout recon --format tsv --fail-on critical
 scout recon accept ~/shared world-writable-dir --reason "team scratch dir"
@@ -269,7 +270,9 @@ scout recon --since-last          # only what appeared since the previous run; e
 scout index ~/projects --no-recon # skip the cheap checks for this tree
 ```
 
-Recon reports ownership and mode problems (world- or group-writable,
+The summary starts with how much there is to fix, then one entry per kind
+of finding with a few paths and the way to fix it. Minor kinds are a line
+each. Recon reports ownership and mode problems (world- or group-writable,
 owned by someone else, setuid, setgid), credential-shaped files
 (`.env`, `*.pem`, `id_*`, ...) that others can read, links leading into
 system trees or out of your home, files another user changed in the last
@@ -288,7 +291,7 @@ shell wrapper. Details in [`docs/security.md`](docs/security.md).
 | command | does |
 |---|---|
 | `scout query <q> [--limit n] [--format tsv] [--print0]` | rank and print, best first; exits 1 on no match; piped output is byte-exact |
-| `scout doctor [--format tsv]` | the state scout resolved: config, trust, index, environment; read-only |
+| `scout doctor [--full] [--format tsv]` | whether scout is set up right, and what is not; `--full` is everything it checked; read-only |
 | `scout open-db <path>` | open an index, print its vitals, recover it if needed |
 | `scout index [<path>] [--hidden\|--no-hidden] [--follow\|--no-follow] [--no-recon\|--recon] [--forget]` | walk a tree into the index, or every indexed tree again; flags are remembered per tree |
 
@@ -298,7 +301,8 @@ whole.
 
 ## When something goes wrong
 
-Start with `scout doctor`. It prints which config won, whether it is
+Start with `scout doctor`: its first line is the verdict. `--full`, for a
+bug report, prints which config won, whether it is
 trusted, what the index holds (each tree with its flags and the walk it
 last completed) and how your environment reads, never
 changes anything, and prints only a short fixed list of environment
