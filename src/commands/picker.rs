@@ -214,7 +214,10 @@ fn run(
     };
 
     let lookup = |id: i64| recon::store::unaccepted_for_row(&conn, id).unwrap_or_default();
-    let mut picker = Picker::new(config, candidates, index_state, &lookup, session, in_tmux);
+    // A path the index cannot answer for is shown all the same, as unknown.
+    let row_of = |path: &str| search::row_at(&conn, path).ok().flatten();
+    let mut picker =
+        Picker::new(config, candidates, index_state, &lookup, &row_of, session, in_tmux);
     if let Some(reason) = no_tmux_reason {
         picker.set_no_tmux_reason(reason);
     }

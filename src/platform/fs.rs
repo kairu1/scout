@@ -19,6 +19,9 @@ pub const O_NOFOLLOW: i32 = 0o100000;
 #[cfg(target_os = "macos")]
 pub const O_NOFOLLOW: i32 = 0x0100;
 
+/// The most scout reads of a file the user writes for it.
+pub const OWN_FILE_CAP: usize = 256 * 1024;
+
 /// Open `path` for reading without following a final-component symlink.
 /// `Ok(Some(file))` is a regular file; `Ok(None)` means absent, a symlink,
 /// or not a regular file (callers treat all three as "fall through");

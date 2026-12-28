@@ -586,3 +586,55 @@ fn a_session_outside_tmux_lands_in_a_picker_with_panes_and_returns_the_cd() {
     world.tmux_ok(&["kill-server"]);
     let _ = std::fs::remove_dir_all(&world.dir);
 }
+
+/// A path typed into the picker, with real keys in an 80 by 24 window and
+/// nothing indexed: the folder's content, narrowing, Right into a hidden
+/// folder, scrolling to the last entry, and Enter on what was found.
+#[test]
+#[ignore]
+fn a_typed_path_is_looked_into_and_acted_on() {
+    if !tmux_available() {
+        eprintln!("tmux not installed; skipping");
+        return;
+    }
+    let world = World::new("look");
+    world.trusted_config();
+    let deep = world.dir.join("home/.tools/projects");
+    std::fs::create_dir_all(&deep).unwrap();
+    for i in 0..30 {
+        std::fs::write(deep.join(format!("note-{i:02}")), "").unwrap();
+    }
+    let printed = world.dir.join("printed");
+    let command = format!("scout --print-to '{}'; sleep 60", printed.display());
+    world.tmux_ok(&["new-session", "-d", "-s", "look", "-x", "80", "-y", "24", &command]);
+    let pane = "=look:";
+    let shows = |what: &str, part: &str| {
+        let context = || world.screen(pane);
+        wait_for(what, context, || world.screen(pane).contains(part).then(|| world.screen(pane)))
+    };
+    shows("the picker", " scout ");
+
+    world.send_text(pane, "~/.to");
+    let screen = shows("the hidden folder", ".tools");
+    assert!(screen.contains("right go in"), "{screen}");
+    world.send(pane, &["Right"]);
+    shows("its content", " ~/.tools ");
+    world.send(pane, &["Right"]);
+    let screen = shows("one level further", " ~/.tools/projects ");
+    assert!(screen.contains("note-00") && !screen.contains("note-29"), "{screen}");
+    assert!(screen.contains("30/30"), "{screen}");
+    for _ in 0..29 {
+        world.send(pane, &["Down"]);
+    }
+    let screen = shows("the last entry", "note-29");
+    assert!(!screen.contains("note-00"), "{screen}");
+    world.send(pane, &["Enter"]);
+    wait_for(
+        "the printed command",
+        || world.screen(pane),
+        || std::fs::read_to_string(&printed).ok().filter(|text| text.contains("note-29")),
+    );
+
+    world.tmux_ok(&["kill-server"]);
+    let _ = std::fs::remove_dir_all(&world.dir);
+}

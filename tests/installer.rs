@@ -50,7 +50,7 @@ impl Sandbox {
         self.dir.join(rel)
     }
 
-    /// The four-member tarball the release workflow produces, at
+    /// The five-member tarball the release workflow produces, at
     /// `dist/v<version>/`, with `payload` as the `scout` member. A
     /// `skip` member is left out to fake a broken release.
     fn release(&self, version: &str, payload: Payload, skip: Option<&str>) -> String {
@@ -82,6 +82,7 @@ impl Sandbox {
         for (member, src) in [
             ("scout.bash", root.join("shell/scout.bash")),
             ("config.toml", root.join("examples/config.toml")),
+            ("ignore", root.join("examples/ignore")),
             ("README.md", root.join("README.md")),
         ] {
             if skip != Some(member) {
@@ -230,6 +231,11 @@ fn installs_updates_in_place_and_refuses_what_it_cannot_trust() {
     assert!(t.contains("installed: scout 9.9.9"), "{t}");
     assert!(t.contains("no config at"), "{t}");
     assert!(!sb.path("dist/v9.9.9").join(&name).exists());
+
+    let ignore = sb.path("home/.config/scout/ignore");
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), scout::index::ignored::BUILT_IN);
+    assert_eq!(mode(&ignore), 0o600);
+    assert_eq!(mode(ignore.parent().unwrap()), 0o700);
 
     // 2. The same version again: nothing to say about the rc.
     let out = sb.run("9.9.9");
@@ -415,6 +421,48 @@ fn a_ready_made_config_is_written_only_when_chosen_and_never_over_yours() {
     assert!(!starter.contains("name = \"cargo-test\""), "{starter}");
 }
 
+/// The ignore file arrives without a question, on an update too, and is
+/// written once: yours is never replaced, a link never followed, `none`
+/// writes nothing, and a release from before it still installs.
+#[test]
+fn the_ignore_file_is_put_in_place_once() {
+    if !can_run() {
+        return;
+    }
+    let sb = Sandbox::new("ignore");
+    sb.release("9.9.8", Payload::Reports("9.9.8"), Some("ignore"));
+    sb.release("9.9.9", Payload::Reports("9.9.9"), None);
+    let ignore = sb.path("home/.config/scout/ignore");
+    let install = |version: &str| {
+        let out = sb.run(version);
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+
+    install("9.9.8");
+    assert!(!ignore.exists(), "that release has none");
+    let mut none = sb.command_as(
+        if cfg!(target_os = "macos") { "Darwin" } else { "Linux" },
+        if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" },
+        "/bin/bash",
+        "9.9.9",
+    );
+    assert!(none.env("SCOUT_CONFIG", "none").output().unwrap().status.success());
+    assert!(!ignore.exists(), "none means nothing is written");
+
+    install("9.9.9");
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), scout::index::ignored::BUILT_IN);
+    fs::write(&ignore, "").unwrap();
+    assert!(install("9.9.9").contains("left as it is"));
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "", "an emptied file is a choice");
+
+    fs::remove_file(&ignore).unwrap();
+    let elsewhere = sb.path("home/elsewhere");
+    std::os::unix::fs::symlink(&elsewhere, &ignore).unwrap();
+    install("9.9.9");
+    assert!(!elsewhere.exists());
+}
+
 /// Each machine gets its own tarball, and on a Mac the block goes to the
 /// rc file a new terminal reads and puts the binary on PATH, which no
 /// macOS shell does for `~/.local/bin`.
@@ -437,6 +485,7 @@ fn each_machine_gets_its_own_build_and_a_mac_gets_a_working_shell() {
         let rcs: Vec<_> = fs::read_dir(sb.path("home"))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != ".config") // the ignore file's
             .collect();
         assert_eq!(rcs, [rc_name], "{os} {arch}: one rc file is touched");
         let rc = sb.path("home").join(rc_name);

@@ -4,15 +4,15 @@
 //! current generation),
 //! the three index states the picker renders as banners, and the ranking
 //! pipeline that blends match quality with frecency.
-//! Refuses to know about: the schema beyond its two SELECTs, drawing,
+//! Refuses to know about: the schema beyond its SELECTs, drawing,
 //! executing. The matcher sits behind a trait so it can be swapped.
-//! Exposes: `index_state`, `load_candidates`, `search`, `CandidateRow`,
+//! Exposes: `index_state`, `load_candidates`, `row_at`, `search`, `CandidateRow`,
 //! `Ranked`, `IndexState`.
 
 pub mod matcher;
 pub mod ranking;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::index::frecency::s_now;
 use crate::index::pacing;
@@ -66,10 +66,13 @@ pub enum IndexState {
 /// completed a walk, at that root's current generation or one written
 /// since (an interrupted walk stamps rows ahead of the root; they are
 /// still there on disk and stay served until a walk completes).
-const LIVE_CANDIDATES: &str = "FROM paths p JOIN roots r ON p.root_id = r.id
+const LIVE_ROWS: &str = "FROM paths p JOIN roots r ON p.root_id = r.id
      WHERE r.current_generation >= 1
        AND p.scan_generation >= r.current_generation
-       AND p.tombstoned_at IS NULL AND p.candidate = 1";
+       AND p.tombstoned_at IS NULL";
+/// A credential file recorded only for recon is not a candidate.
+const CANDIDATE: &str = "AND p.candidate = 1";
+const COLUMNS: &str = "p.rowid, p.path, p.S, p.last_update, p.visits_total, p.worst_finding";
 
 pub fn index_state(conn: &Connection) -> Result<IndexState> {
     // Roots decide: rows without one, or under one that never completed
@@ -84,7 +87,9 @@ pub fn index_state(conn: &Connection) -> Result<IndexState> {
                 row.get(0)
             })?;
         let candidates: i64 =
-            conn.query_row(&format!("SELECT count(*) {LIVE_CANDIDATES}"), [], |row| row.get(0))?;
+            conn.query_row(&format!("SELECT count(*) {LIVE_ROWS} {CANDIDATE}"), [], |row| {
+                row.get(0)
+            })?;
         return Ok(IndexState::Ready { generation, candidates });
     }
     let roots: i64 = conn.query_row("SELECT count(*) FROM roots", [], |row| row.get(0))?;
@@ -99,22 +104,29 @@ pub fn index_state(conn: &Connection) -> Result<IndexState> {
 /// No project filter: the candidate set is the whole index. A row whose
 /// root has been forgotten, or that predates every root, is not served.
 pub fn load_candidates(conn: &Connection) -> Result<Vec<CandidateRow>> {
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT p.rowid, p.path, p.S, p.last_update, p.visits_total, p.worst_finding {LIVE_CANDIDATES}"
-    ))?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok(CandidateRow {
-                id: row.get(0)?,
-                path: row.get(1)?,
-                s_stored: row.get(2)?,
-                last_update: row.get(3)?,
-                visits_total: row.get(4)?,
-                worst_finding: row.get::<_, i64>(5)?.clamp(0, 3) as u8,
-            })
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut stmt = conn.prepare_cached(&format!("SELECT {COLUMNS} {LIVE_ROWS} {CANDIDATE}"))?;
+    let rows = stmt.query_map([], read_row)?.collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+/// The live row of one path, a credential file recorded only for recon
+/// included: someone looking into its folder sees it, with its findings.
+pub fn row_at(conn: &Connection, path: &str) -> Result<Option<CandidateRow>> {
+    let mut stmt =
+        conn.prepare_cached(&format!("SELECT {COLUMNS} {LIVE_ROWS} AND p.path = :path"))?;
+    let row = stmt.query_row(rusqlite::named_params! { ":path": path }, read_row).optional()?;
+    Ok(row)
+}
+
+fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CandidateRow> {
+    Ok(CandidateRow {
+        id: row.get(0)?,
+        path: row.get(1)?,
+        s_stored: row.get(2)?,
+        last_update: row.get(3)?,
+        visits_total: row.get(4)?,
+        worst_finding: row.get::<_, i64>(5)?.clamp(0, 3) as u8,
+    })
 }
 
 /// Rank `candidates` for `query`. An empty query ranks by decayed

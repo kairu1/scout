@@ -17,7 +17,6 @@ use crate::actions::{Action, Kind, Mode, OnFailure, PaneOp, Step, Template, When
 use crate::platform::fs as pfs;
 use crate::{Error, Result};
 
-const SIZE_CAP: usize = 256 * 1024;
 pub const SUPPORTED_SCHEMA: i64 = 2;
 
 #[derive(Deserialize)]
@@ -108,8 +107,8 @@ pub fn load_file(
         Error::ConfigRefused(format!("{}: not a regular file", config_path.display()))
     })?;
     let mut buf = Vec::with_capacity(8 * 1024);
-    file.by_ref().take(SIZE_CAP as u64 + 1).read_to_end(&mut buf)?;
-    if buf.len() > SIZE_CAP {
+    file.by_ref().take(pfs::OWN_FILE_CAP as u64 + 1).read_to_end(&mut buf)?;
+    if buf.len() > pfs::OWN_FILE_CAP {
         return Err(Error::ConfigRefused(format!(
             "{}: exceeds the 256 KiB config cap",
             config_path.display()

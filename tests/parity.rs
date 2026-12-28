@@ -143,20 +143,24 @@ fn the_starter_set_is_a_config_of_its_own() {
 /// missed would get a new config written in front of one already in use.
 #[test]
 fn the_installer_looks_for_a_config_where_scout_does() {
-    let chain: Vec<&str> = include_str!("../src/locations.rs")
-        .lines()
-        .filter(|l| l.contains("chain.push("))
-        .map(|l| l.split('"').nth(1).expect("a literal path"))
-        .collect();
-    assert_eq!(chain.len(), 3, "{chain:?}");
-    let looked = RELEASE_INSTALLER
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("for f in \"$dest\" "))
-        .and_then(|l| l.strip_suffix("; do"))
-        .expect("the loop over the chain");
+    let locations = include_str!("../src/locations.rs");
+    let pushed: Vec<&str> =
+        locations.lines().map(str::trim).filter(|l| l.starts_with("chain.push(")).collect();
+    assert_eq!(
+        pushed,
+        [
+            "chain.push(PathBuf::from(v).join(file));",
+            "chain.push(xdg::home()?.join(\".config\").join(file));",
+            "chain.push(PathBuf::from(\"/etc\").join(file));",
+        ]
+    );
     let xdg = "confdir=\"${XDG_CONFIG_HOME:-$HOME/.config}/scout\"";
-    assert!(chain[0] == "scout/config.toml" && RELEASE_INSTALLER.contains(xdg));
-    assert_eq!(looked, format!("\"$HOME/{}\" {}", chain[1], chain[2]));
+    assert_eq!(RELEASE_INSTALLER.matches(xdg).count(), 2);
+    for (first, file) in [("$dest", "scout/config.toml"), ("$ignore", "scout/ignore")] {
+        assert!(locations.contains(&format!("chain_of(\"{file}\")")));
+        let looked = format!("for f in \"{first}\" \"$HOME/.config/{file}\" /etc/{file}; do");
+        assert!(RELEASE_INSTALLER.contains(&looked), "{looked}");
+    }
 }
 
 /// In an 80-column window the action pane has 23 columns for a name, its
@@ -532,7 +536,9 @@ fn the_release_installer_matches_the_workflow_and_the_readme() {
         .lines()
         .find(|l| l.trim().starts_with("for member in "))
         .expect("the installer preflights members");
-    for member in &installed {
+    // An older release has no ignore file and still has to install.
+    assert!(RELEASE_INSTALLER.contains("[ -f \"$tmp/$name/ignore\" ]"));
+    for member in installed.iter().filter(|m| **m != "ignore") {
         assert!(preflight.contains(member), "`{member}` is installed but not preflighted");
     }
     // Targets: the workflow matrices vs the script's case arms, both
@@ -613,12 +619,15 @@ fn the_files_scout_owns_table_mirrors_locations() {
     for line in locations.lines().filter(|l| !l.trim_start().starts_with("//")) {
         for literal in line.split('"').skip(1).step_by(2) {
             let file = literal.rsplit('/').next().unwrap_or(literal);
-            if file.contains('.') && !named.iter().any(|n| n == file) {
+            // `.config` is a folder, and `ignore` has no extension.
+            let dotted = file.contains('.') && !file.starts_with('.');
+            let ours = dotted || literal == "scout/ignore";
+            if ours && !named.iter().any(|n| n == file) {
                 named.push(file.to_string());
             }
         }
     }
-    assert!(named.len() >= 3, "{named:?}");
+    assert!(named.len() >= 4, "{named:?}");
     let table: Vec<&str> = README
         .split("## Files scout owns")
         .nth(1)

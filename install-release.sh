@@ -2,8 +2,9 @@
 # scout release installer: fetch the release tarball for this machine
 # (Linux or macOS, x86_64 or arm64) from GitHub, verify it against the
 # checksum published beside it, install the binary and the shell snippet,
-# add the shell integration once, and offer a ready-made config when you
-# have none. The same command installs and updates. It writes a config only
+# add the shell integration once, put an ignore file (what the index leaves
+# out) where you have none, and offer a ready-made config when you have
+# none. The same command installs and updates. It writes a config only
 # when you choose one, never replaces yours, and never approves it: scout
 # itself shows what a config runs and asks, the first time it sees it.
 #
@@ -12,12 +13,13 @@
 #   PREFIX=/opt/tools sh install-release.sh              # install to $PREFIX/bin
 #
 # Environment: PREFIX (default ~/.local; the binary goes to $PREFIX/bin,
-# the snippet and reference config to $PREFIX/share/scout-dist, apart
+# the snippet, reference config and ignore file to $PREFIX/share/scout-dist, apart
 # from scout's own data dir), SCOUT_RC (rc file to add the integration
 # to; default ~/.bashrc, on macOS ~/.zshrc or, for a bash user,
 # the login file bash reads), SCOUT_NO_RC (set to any value: touch no rc
 # file), SCOUT_CONFIG (starter, full or none: answers the config question,
-# for an install nobody is watching), SCOUT_REPO (owner/name), SCOUT_RELEASE_BASE (download base URL,
+# for an install nobody is watching; none also leaves out the ignore
+# file), SCOUT_REPO (owner/name), SCOUT_RELEASE_BASE (download base URL,
 # for mirrors and tests).
 set -eu
 
@@ -141,6 +143,26 @@ offer_config() {
     echo "config: wrote the $choice set to $dest"
     echo "  the first \`scout\` lists what it can run and asks you to approve it: answer y"
 }
+
+# put_ignore FILE: with no ignore file anywhere scout looks, put FILE there.
+# It runs nothing and holds the rules scout uses anyway, so it is not a
+# question; SCOUT_CONFIG=none still means nothing is written.
+put_ignore() {
+    confdir="${XDG_CONFIG_HOME:-$HOME/.config}/scout"
+    ignore="$confdir/ignore"
+    if [ "${SCOUT_CONFIG:-}" = none ]; then return 0; fi
+    for f in "$ignore" "$HOME/.config/scout/ignore" /etc/scout/ignore; do
+        if [ -e "$f" ] || [ -L "$f" ]; then
+            echo "ignore file: yours at $f is left as it is"
+            return 0
+        fi
+    done
+    if ! (umask 077 && mkdir -p "$confdir" && set -C && cat "$1" > "$ignore") 2>/dev/null; then
+        echo "could not create $ignore; scout uses the same rules without it" >&2
+        return 0
+    fi
+    echo "ignore file: wrote $ignore (what the index leaves out: .git, caches, ...)"
+}
 # <<< config offer <<<
 
 # Everything that acts is in here, called by the last line: a download cut
@@ -225,6 +247,12 @@ main() {
     install -m755 "$tmp/$name/scout" "$bindir/scout"
     install -m644 "$tmp/$name/scout.bash" "$sharedir/scout.bash"
     install -m644 "$tmp/$name/config.toml" "$sharedir/config.toml"
+    # A release from before the ignore file has none.
+    has_ignore=""
+    if [ -f "$tmp/$name/ignore" ] && [ ! -L "$tmp/$name/ignore" ]; then
+        install -m644 "$tmp/$name/ignore" "$sharedir/ignore"
+        has_ignore=yes
+    fi
     if [ -n "$previous" ] && [ "$previous" != "$got" ]; then
         echo "updated: $previous -> $got ($bindir/scout)"
     else
@@ -290,6 +318,7 @@ main() {
     esac
 
     offer_config "$sharedir/config.toml"
+    if [ -n "$has_ignore" ]; then put_ignore "$sharedir/ignore"; fi
     echo "next: scout index ~/projects (any folder you keep work in), then scout"
 }
 

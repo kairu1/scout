@@ -81,8 +81,9 @@ keystroke; leaving is always a detach.
 
 ## Boundaries
 
-The config is opened without following symlinks, capped at 256 KiB, and a
-parse error halts discovery rather than falling through to another file.
+The config and the ignore file are opened without following symlinks,
+capped at 256 KiB, and a parse error halts rather than falling through to
+another file.
 The index refuses paths containing NUL or newline, paths over 4 KiB, and
 anything under `/proc`, `/sys` or `/dev`. The index database and the
 trust store are created 0600 under 0700, owner-checked, and refused when
@@ -104,8 +105,12 @@ declared in one module and checked against East Asian Ambiguous width.
 edit them, and what can be done. It runs over the rows in the index and
 reports at three severities, `low`, `high`, `critical`. Credential-shaped
 names are recorded on every walk whether or not hidden files are
-candidates and whether or not git ignores them, so a loose `.env` is a
-finding without `--hidden`; such rows never appear in the picker.
+candidates and whether or not git or your ignore file leaves them out, so
+a loose `.env` is a finding without `--hidden`; a search never offers such
+a row, and looking into its folder shows it with its mark. A folder the
+ignore file names is not entered at all, so recon says nothing about what
+is inside it ([`examples/ignore`](../examples/ignore) is the default). To
+examine one, index it by name.
 
 | check | finds | severity |
 |---|---|---|
@@ -127,14 +132,16 @@ proves the download is the one the release job produced, not who
 produced it (releases are not signed; the macOS binaries are not
 notarised either). It then refuses a tarball missing
 a file or whose binary does not report the requested version, installs
-the binary, snippet and reference config to `$PREFIX`, and appends the
+the binary, snippet, reference config and ignore file to `$PREFIX`, and appends the
 marked block to one rc file once, on macOS with a PATH entry for the
 binary (rewriting it, with a copy
 of the file kept beside it, only if it sources an older location; a block
 edited by hand or missing an end is left alone). When no config exists
 where scout looks, it offers a ready-made one, and writes it (0600, in a
 0700 directory, refusing to follow a link) only if you choose it at the
-terminal or through `SCOUT_CONFIG`. It never replaces a config, and never
+terminal or through `SCOUT_CONFIG`. It puts the ignore file in
+place the same way, unasked because it runs nothing, where there is none.
+It never replaces either, and never
 touches the data or state directories, so it cannot approve one: the
 trust prompt still shows you every action first.
 

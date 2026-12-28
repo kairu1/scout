@@ -1,4 +1,5 @@
-//! The streaming, gitignore-aware, parallel walker. Every path is
+//! The streaming, gitignore-aware, parallel walker, which also leaves out
+//! what the user's ignore file names. Every path is
 //! canonicalised here and passed through the boundary refusals before it
 //! enters a bounded channel; the tree is never held in memory.
 //!
@@ -12,6 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
+use super::ignored::IgnoreRules;
 use crate::platform::signals;
 use crate::recon::checks::is_secret_name;
 
@@ -38,11 +40,13 @@ pub struct WalkConfig {
     pub follow_symlinks: bool,
     /// Include hidden entries (dotfiles). Excluded by default.
     pub hidden: bool,
+    /// What is left out besides what git ignores. The root never is.
+    pub ignore: IgnoreRules,
 }
 
 impl WalkConfig {
     pub fn new(root: PathBuf) -> Self {
-        WalkConfig { root, follow_symlinks: false, hidden: false }
+        WalkConfig { root, follow_symlinks: false, hidden: false, ignore: IgnoreRules::none() }
     }
 }
 
@@ -72,13 +76,21 @@ pub fn walk(config: &WalkConfig) -> impl Iterator<Item = WalkItem> {
 
     let mut builder = ignore::WalkBuilder::new(&config.root);
     builder.follow_links(config.follow_symlinks).hidden(!config.hidden).threads(threads);
+    let rules = config.ignore.clone();
+    // Asked of everything below the root, never of the root itself.
+    builder.filter_entry(move |entry| {
+        let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+        !rules.leaves_out(entry.path(), is_dir)
+    });
     let walker = builder.build_parallel();
+    let (rules, root) = (config.ignore.clone(), config.root.clone());
 
     std::thread::spawn(move || {
         let span = tracing::info_span!("index.walk.start");
         let _guard = span.enter();
         walker.run(|| {
             let tx = tx.clone();
+            let (rules, root) = (rules.clone(), root.clone());
             Box::new(move |entry| {
                 if signals::interrupt_requested() {
                     return ignore::WalkState::Quit;
@@ -101,6 +113,10 @@ pub fn walk(config: &WalkConfig) -> impl Iterator<Item = WalkItem> {
                 if refused_at_boundary(&canonical) {
                     tracing::debug!(path = %canonical.display(), "refused at boundary");
                     return ignore::WalkState::Continue;
+                }
+                if entry.path_is_symlink() && rules.leaves_out_below(&root, &canonical) {
+                    // A followed link is not gone into either.
+                    return ignore::WalkState::Skip;
                 }
                 let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
                 if tx.send(WalkItem::candidate(canonical)).is_err() {

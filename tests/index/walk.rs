@@ -5,6 +5,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 use scout::index;
+use scout::index::ignored::{IgnoreRules, BUILT_IN};
 use scout::index::walk::{refused_at_boundary, walk, WalkConfig};
 use scout::index::write::batched_insert;
 use scout::platform::signals;
@@ -504,5 +505,40 @@ fn walking_every_root_with_none_is_refused_by_variant() {
         scout::commands::index::walk_all(&mut conn, None, None),
         Err(scout::Error::NoRoots)
     ));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The ignore rules hold in a hidden walk too, below folders and through
+/// links, while the root itself was asked for and is never left out.
+#[test]
+fn what_the_ignore_rules_name_is_not_walked() {
+    let _serial = serial();
+    signals::reset_interrupt();
+    let dir = fs::canonicalize(temp_dir("ignore-rules")).unwrap();
+    let tree = dir.join("tree");
+    for sub in ["repo/.git/objects", "repo/src", ".cache/deep", ".claude/projects"] {
+        fs::create_dir_all(tree.join(sub)).unwrap();
+    }
+    fs::write(tree.join("repo/.git/config"), "").unwrap();
+    fs::write(tree.join(".cache/deep/blob"), "").unwrap();
+    std::os::unix::fs::symlink(tree.join(".cache/deep"), tree.join("way")).unwrap();
+
+    let served = |root: &Path, follow_symlinks: bool| -> Vec<String> {
+        let ignore = IgnoreRules::parse(BUILT_IN, &dir, None).unwrap();
+        let config = WalkConfig { root: root.into(), follow_symlinks, hidden: true, ignore };
+        let mut paths: Vec<String> = walk(&config)
+            .map(|item| item.path.strip_prefix(&tree).unwrap().display().to_string())
+            .collect();
+        paths.sort();
+        paths
+    };
+    let kept = ["", ".claude", ".claude/projects", "repo", "repo/src"];
+    assert_eq!(served(&tree, false), kept);
+    assert_eq!(served(&tree, true), kept, "nor through a link");
+    assert_eq!(
+        served(&tree.join(".cache"), false),
+        [".cache", ".cache/deep", ".cache/deep/blob"],
+        "a root that was asked for"
+    );
     fs::remove_dir_all(&dir).unwrap();
 }

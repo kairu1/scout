@@ -4,6 +4,7 @@ use std::path::Path;
 
 use super::{tilde, Check, Level, Section};
 use crate::config::loader;
+use crate::index::ignored::IgnoreRules;
 use crate::locations;
 use crate::platform::xdg;
 
@@ -103,7 +104,42 @@ pub(super) fn config_section(home: Option<&Path>) -> Section {
         Err(err) => checks.push(Check::new("load", Level::Fail, err.to_string())),
     }
 
+    checks.push(ignore_check(home));
     Section { title: "config", checks }
+}
+
+/// Which rules a walk leaves things out by.
+fn ignore_check(home: Option<&Path>) -> Check {
+    let fail = |err: crate::Error| Check::new("ignore", Level::Fail, err.to_string());
+    let chain = match locations::ignore_chain() {
+        Ok(chain) => chain,
+        Err(err) => return fail(err),
+    };
+    let rules = match IgnoreRules::load(&chain, home.unwrap_or(Path::new("/"))) {
+        Ok(rules) => rules,
+        Err(err) => return fail(err),
+    };
+    // An earlier entry that is there and was passed over is a surprise.
+    let skipped = chain
+        .iter()
+        .take_while(|path| Some(*path) != rules.source.as_ref())
+        .find(|path| describe_entry(path).0 == Level::Warn);
+    let from = match &rules.source {
+        Some(path) => tilde(path, home),
+        None => "built in, no ignore file".to_string(),
+    };
+    match skipped {
+        Some(path) => Check::new(
+            "ignore",
+            Level::Warn,
+            format!(
+                "{} rule(s) ({from}); {} is not a regular file and was skipped",
+                rules.len(),
+                tilde(path, home)
+            ),
+        ),
+        None => Check::new("ignore", Level::Ok, format!("{} rule(s) ({from})", rules.len())),
+    }
 }
 
 pub(super) fn trust_section(home: Option<&Path>) -> Section {

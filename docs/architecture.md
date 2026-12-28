@@ -10,13 +10,13 @@ CLI. Read the module tree top to bottom and you have the system.
 |---|---|---|
 | `platform` | every OS-specific line: XDG resolution, `O_NOFOLLOW`, private (0600/0700) files, owner and mode, the effective uid, process spawning, SHA-256, time and ISO-8601, extended-attribute presence, the interrupt flag | what a config, index, action or terminal is |
 | `locations` | where scout keeps its own files | how XDG is resolved |
-| `index` | the SQLite file: open discipline, migrations, the streaming walker, the batched writer, frecency and the visit credit, crash recovery, writer pacing | ranking, config, terminals |
+| `index` | the SQLite file: open discipline, migrations, the streaming walker and the ignore rules, the batched writer, frecency and the visit credit, crash recovery, writer pacing | ranking, config, terminals |
 | `search` | candidate scope, the three index states, the ranking blend | schema details, drawing |
 | `recon` | the checks, their evaluation over one `lstat`, the findings and exceptions tables, the baseline, the report | repairing anything, file contents |
 | `actions` | the action model (`Action`, `Step`, `when`), the template grammar and its two shell seams, compiled defaults, the executor, the closed set of failure kinds | TOML, trust, terminals |
 | `config` | the staged loader, the canonical projection the trust hash covers, the trust store, the `[keys]` table | executing anything |
 | `doctor` | a read-only report of the state scout resolved | repairing, prompting |
-| `ui` | the picker: state, event loop, layout, glyphs, the strip rule, the terminal | executing actions, the database |
+| `ui` | the picker: state, event loop, looking into a folder on disk, layout, glyphs, the strip rule, the terminal | executing actions, the database |
 | `tmux` | detecting tmux, translating named pane operations to argv, and launching the session a `scout -s` runs inside | the picker, actions |
 | `commands` | one function per subcommand, returning a contract exit code or an error | clap, `exit()` |
 | `error` | the one error type, its exit code and its hint | printing |
@@ -40,6 +40,10 @@ walking one tree never retires another. When a walk completes, rows of
 that root it did not visit are tombstoned and tombstones older than
 182 days are purged; a path that returns is revived with its history.
 Roots never nest.
+
+The walker leaves out what git ignores and what the ignore file names (or
+the rules compiled in from `examples/ignore`, which is the file the
+installers write). A folder left out is not descended.
 
 The writer commits about a thousand rows per transaction and checkpoints
 only when no query has run for half a second, so a live picker is never

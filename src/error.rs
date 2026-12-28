@@ -53,6 +53,10 @@ pub enum Error {
     #[error("invalid config in {path}: {message}")]
     ConfigInvalid { path: PathBuf, message: String },
 
+    /// A line of the ignore file that is not a pattern.
+    #[error("{path}, line {line}: {message}")]
+    IgnoreInvalid { path: PathBuf, line: usize, message: String },
+
     #[error("config not trusted: declined at prompt")]
     TrustDeclined,
 
@@ -128,6 +132,13 @@ impl Error {
                     "install tmux, or set `tmux = \"auto\"` to run the session in this terminal"
                         .into(),
                 ),
+                context: "",
+            }),
+            Error::IgnoreInvalid { .. } => Some(Hint {
+                why: "nothing was walked: with a rule missing, the index would hold what you \
+                      left out"
+                    .into(),
+                next: Some("correct or remove that line, then run `scout index` again".into()),
                 context: "",
             }),
             Error::NoRoots => Some(Hint {

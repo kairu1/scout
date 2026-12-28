@@ -5,7 +5,7 @@
 //! Refuses to know about: executing actions (it returns a
 //! `DispatchRequest` and the caller executes it after teardown) and the
 //! database (it is handed candidates).
-//! Exposes: `run`, `DispatchRequest`, and the `glyph`, `render`, `strip`
+//! Exposes: `run`, `DispatchRequest`, and the `browse`, `glyph`, `render`, `strip`
 //! and `terminal` modules.
 //!
 //! Drawing happens on stderr; stdout belongs to `print` steps so that
@@ -17,6 +17,7 @@
 //! from directories from files. Rank is carried by order, not by per-row
 //! ornament.
 
+pub mod browse;
 pub mod glyph;
 pub mod render;
 pub mod strip;
@@ -47,6 +48,7 @@ use crate::recon::Severity;
 use crate::search::matcher::NucleoMatcher;
 use crate::search::{search, CandidateRow, IndexState, Ranked};
 
+use browse::{Listing, RowLookup};
 use render::{truncate_left, CellKind};
 
 /// Ranking depth — how deep the matcher scores. Not what is shown.
@@ -159,6 +161,15 @@ struct App<'a> {
     /// applicability.
     findings: Vec<StoredFinding>,
     findings_lookup: &'a FindingsLookup<'a>,
+    row_lookup: &'a RowLookup<'a>,
+    /// The folder the search text names, when it is a path. Kept while
+    /// the folder part stays the same, so typing on reads no disk.
+    folder: Option<Listing>,
+    /// `results` are entries of `folder`, not matches from the index.
+    browsing: bool,
+    /// The first result drawn. A folder's content scrolls; matches from
+    /// the index do not, so there it stays 0.
+    top: usize,
     /// A dispatch waiting for the chord to be pressed again (or `a`),
     /// because the row carries a high-severity finding.
     pending: Option<DispatchRequest>,
@@ -169,12 +180,69 @@ struct App<'a> {
 
 impl App<'_> {
     fn refresh(&mut self) {
-        let now = crate::platform::time::unix_now();
-        self.results = search(&mut self.matcher, &self.candidates, &self.query, now, RESULT_LIMIT);
+        self.browsing = self.look_into_folder();
+        if !self.browsing {
+            let now = crate::platform::time::unix_now();
+            self.results =
+                search(&mut self.matcher, &self.candidates, &self.query, now, RESULT_LIMIT);
+        }
         if self.selected >= self.results.len() {
             self.selected = self.results.len().saturating_sub(1);
         }
         self.applicability = None;
+    }
+
+    /// Fill the results from the folder the search text names. `false` when
+    /// it names none, or a name is typed that nothing there has: then the
+    /// index is searched, where part of a path still finds things.
+    fn look_into_folder(&mut self) -> bool {
+        let Some((folder, name)) = browse::split(&self.query) else {
+            self.folder = None;
+            return false;
+        };
+        if self.folder.as_ref().is_none_or(|f| f.typed != folder) {
+            self.folder = Listing::read(folder, &self.home, self.row_lookup);
+        }
+        let Some(listing) = &self.folder else { return false };
+        let found = listing.narrow(name);
+        if found.is_empty() && !name.is_empty() {
+            return false;
+        }
+        self.results = found;
+        true
+    }
+
+    /// Read the folder on screen again, keeping the selection: an action
+    /// may have changed what is in it.
+    fn look_again(&mut self) {
+        if self.folder.take().is_none() {
+            return;
+        }
+        let keep = self.selected_result().map(|r| r.path.clone());
+        self.refresh();
+        let place = keep.and_then(|path| self.results.iter().position(|r| r.path == path));
+        self.selected = place.unwrap_or(0);
+    }
+
+    /// The text Right turns the search into: the selection's name, and
+    /// into it for a folder. `None` when Right only moves the caret.
+    fn completion(&self) -> Option<String> {
+        if !self.browsing || self.caret < self.query_len() {
+            return None;
+        }
+        let text = self.folder.as_ref()?.text_for(&self.selected_result()?.path)?;
+        (text != self.query).then_some(text)
+    }
+
+    /// Scroll just far enough that the selection is drawn.
+    fn follow_selection(&mut self) {
+        if !self.browsing {
+            self.top = 0;
+            return;
+        }
+        let first = (self.selected + 1).saturating_sub(self.capacity);
+        let last = self.results.len().saturating_sub(self.capacity);
+        self.top = self.top.clamp(first, self.selected.max(first)).min(last);
     }
 
     /// The applicability of the selected row, computed on first use after
@@ -435,7 +503,8 @@ impl App<'_> {
     }
 
     /// How many result rows are reachable: what fits, never more than
-    /// what is drawn.
+    /// what is drawn. A folder scrolls, so all of it is, as long as a row
+    /// fits at all.
     ///
     /// No `.max(1)` floor. A floor keeps row 0 selectable when the pane
     /// draws nothing at all (a terminal too short for a single row),
@@ -443,6 +512,9 @@ impl App<'_> {
     /// dispatching against a row the user never saw. Verified at 14 and
     /// 24 rows and not below, which is how it survived.
     fn reachable(&self) -> usize {
+        if self.browsing && self.capacity > 0 {
+            return self.results.len();
+        }
         self.results.len().min(self.capacity)
     }
 
@@ -492,11 +564,16 @@ impl App<'_> {
 
     fn dispatch(&self, action_name: &str) -> Option<DispatchRequest> {
         let result = self.selected_result()?;
+        // In a folder, what was searched for is the name, not the path.
+        let query = match browse::split(&self.query) {
+            Some((_, name)) if self.browsing => name,
+            _ => &self.query,
+        };
         Some(DispatchRequest {
             action_name: action_name.to_string(),
             candidate_id: result.id,
             path: PathBuf::from(&result.path),
-            query: self.query.clone(),
+            query: query.to_string(),
         })
     }
 }
@@ -507,8 +584,10 @@ pub fn run(
     candidates: Vec<CandidateRow>,
     index_state: IndexState,
     findings_lookup: &FindingsLookup<'_>,
+    row_lookup: &RowLookup<'_>,
 ) -> std::io::Result<Option<Outcome>> {
-    let mut picker = Picker::new(config, candidates, index_state, findings_lookup, false, false);
+    let mut picker =
+        Picker::new(config, candidates, index_state, findings_lookup, row_lookup, false, false);
     let outcome = picker.pick();
     picker.finish();
     outcome
@@ -528,6 +607,7 @@ impl<'a> Picker<'a> {
         candidates: Vec<CandidateRow>,
         index_state: IndexState,
         findings_lookup: &'a FindingsLookup<'a>,
+        row_lookup: &'a RowLookup<'a>,
         session: bool,
         in_tmux: bool,
     ) -> Picker<'a> {
@@ -559,6 +639,10 @@ impl<'a> Picker<'a> {
             notice: None,
             findings: Vec::new(),
             findings_lookup,
+            row_lookup,
+            folder: None,
+            browsing: false,
+            top: 0,
             pending: None,
             offered: None,
         };
@@ -573,6 +657,7 @@ impl<'a> Picker<'a> {
         if self.terminal.is_none() {
             self.terminal = Some(terminal::enter()?);
         }
+        self.app.look_again();
         let terminal = self.terminal.as_mut().expect("entered above");
         let outcome = event_loop(terminal, &mut self.app);
         if outcome.is_err() {
@@ -779,6 +864,7 @@ fn event_loop(
         if app.selected >= app.reachable() {
             app.selected = app.reachable().saturating_sub(1);
         }
+        app.follow_selection();
         terminal.draw(|frame| draw(frame, app))?;
         // While a re-index runs, redraw on a timer so progress shows and
         // completion is noticed without a keystroke.
@@ -970,7 +1056,14 @@ fn event_loop(
             // Left/Right move the caret; the result list is navigated
             // with Up/Down, so the two never contend.
             KeyCode::Left => app.caret = app.caret.saturating_sub(1),
-            KeyCode::Right => app.caret = (app.caret + 1).min(app.query_len()),
+            KeyCode::Right => match app.completion() {
+                Some(text) => {
+                    app.query = text;
+                    app.caret = app.query_len();
+                    app.retarget();
+                }
+                None => app.caret = (app.caret + 1).min(app.query_len()),
+            },
             KeyCode::Home => app.caret = 0,
             KeyCode::End => app.caret = app.query_len(),
             KeyCode::Delete => app.delete_forward(),
@@ -980,8 +1073,9 @@ fn event_loop(
             }
             KeyCode::Down => {
                 // Clamped to what is drawn, not to how many were ranked.
-                // The list is short on purpose: if the answer
-                // is not here, the move is another keystroke, not a scroll.
+                // A search is short on purpose: if the answer is not
+                // here, the move is another keystroke, not a scroll.
+                // Only a folder scrolls, because it ends.
                 let down = (app.selected + 1).min(app.reachable().saturating_sub(1));
                 app.select(down);
             }
@@ -1158,7 +1252,11 @@ fn draw(frame: &mut ratatui::Frame, app: &mut App<'_>) {
 /// is why the surface read as a terminal that happened to echo rather
 /// than as something you type into.
 fn draw_search(frame: &mut ratatui::Frame, app: &App<'_>, area: Rect) {
-    let counter = format!("{}/{} ", app.results.len(), app.candidates.len());
+    let total = match &app.folder {
+        Some(folder) if app.browsing => folder.total(),
+        _ => app.candidates.len(),
+    };
+    let counter = format!("{}/{} ", app.results.len(), total);
     frame.render_widget(
         Block::default()
             .borders(Borders::ALL)
@@ -1265,8 +1363,38 @@ fn query_spans<'a>(app: &App<'_>, width: usize) -> Vec<Span<'a>> {
 /// helper the event loop clamps against, so the drawn list and the
 /// reachable list are one fact rather than two that happen to agree.
 fn visible<'a>(app: &'a App<'_>, area: Rect) -> &'a [Ranked] {
-    let room = body_rows(area);
-    &app.results[..app.results.len().min(room)]
+    let top = app.top.min(app.results.len());
+    let end = (top + body_rows(area)).min(app.results.len());
+    &app.results[top..end]
+}
+
+/// The results pane's title: the folder being looked into, its end kept
+/// when it is too long, or that these are results.
+fn results_title(app: &App<'_>, width: usize) -> String {
+    let Some(folder) = app.folder.as_ref().filter(|_| app.browsing) else {
+        return " results ".into();
+    };
+    let shown = match folder.folder.strip_prefix(&app.home) {
+        Some(rest) if !app.home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
+            format!("~{rest}")
+        }
+        _ => folder.folder.clone(),
+    };
+    let shown = strip::clean(&shown);
+    let room = width.saturating_sub(4);
+    if str_columns(&shown) <= room {
+        return format!(" {shown} ");
+    }
+    let tail = take_last_columns(&shown, room.saturating_sub(str_columns(glyph::ELLIPSIS)));
+    format!(" {}{tail} ", glyph::ELLIPSIS)
+}
+
+/// What an empty results pane says.
+fn nothing_shown(app: &App<'_>) -> String {
+    match app.folder.as_ref().filter(|_| app.browsing) {
+        Some(folder) => folder.refused.clone().unwrap_or_else(|| "this folder is empty".into()),
+        None => "no matches".into(),
+    }
 }
 
 fn draw_results(frame: &mut ratatui::Frame, app: &App<'_>, area: Rect) {
@@ -1274,7 +1402,10 @@ fn draw_results(frame: &mut ratatui::Frame, app: &App<'_>, area: Rect) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(app.theme.chrome))
-        .title(Span::styled(" results ", Style::default().fg(app.theme.chrome)));
+        .title(Span::styled(
+            results_title(app, area.width as usize),
+            Style::default().fg(app.theme.chrome),
+        ));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1284,7 +1415,7 @@ fn draw_results(frame: &mut ratatui::Frame, app: &App<'_>, area: Rect) {
         // where there is somewhere to put the message.
         frame.render_widget(
             Paragraph::new(Span::styled(
-                "  no matches",
+                format!("  {}", strip::clean(&nothing_shown(app))),
                 Style::default().fg(app.theme.chrome).add_modifier(Modifier::DIM),
             )),
             inner,
@@ -1307,7 +1438,7 @@ fn draw_results(frame: &mut ratatui::Frame, app: &App<'_>, area: Rect) {
 
     // One clamped value drives both the row marker and ratatui's
     // highlight; two independent expressions could disagree on a resize.
-    let selected = app.selected.min(shown.len().saturating_sub(1));
+    let selected = app.selected.saturating_sub(app.top).min(shown.len().saturating_sub(1));
     let items: Vec<ListItem> = rows
         .iter()
         .enumerate()
@@ -1431,8 +1562,8 @@ fn draw_action_pane(frame: &mut ratatui::Frame, app: &mut App<'_>, area: Rect) {
 fn draw_help(frame: &mut ratatui::Frame, app: &App<'_>) {
     const ROWS: [(&str, &str); 8] = [
         ("type", "filter - results rank by name, then match, then frecency"),
-        ("left / right", "move the cursor in the search text; home / end jump"),
-        ("backspace", "delete before the cursor; del deletes under it"),
+        ("/ or ~/", "look into a folder; right at the end of the text goes in"),
+        ("left / right", "move in the text, home / end jump; backspace, del delete"),
         ("up / down", "move the selection"),
         ("enter", "run the default action on the selection"),
         ("tab", "open the action pane - it filters, so type to narrow"),
@@ -1631,6 +1762,12 @@ fn draw_footer(frame: &mut ratatui::Frame, app: &App<'_>, described: Option<&str
         if app.session && action.ends_session() {
             spans.push(Span::styled(format!(" {}", glyph::EXIT_ACTION), key));
         }
+        spans.push(Span::styled(format!("  {}  ", glyph::SEPARATOR), label));
+    }
+    if let Some(text) = app.completion() {
+        let does = if text.ends_with('/') { " go in" } else { " complete" };
+        spans.push(Span::styled("right", key));
+        spans.push(Span::styled(does, label));
         spans.push(Span::styled(format!("  {}  ", glyph::SEPARATOR), label));
     }
     if app.session {
@@ -1861,9 +1998,138 @@ mod tests {
             notice: None,
             findings: Vec::new(),
             findings_lookup: &|_| Vec::new(),
+            row_lookup: &|_| None,
+            folder: None,
+            browsing: false,
+            top: 0,
             pending: None,
             offered: None,
         }
+    }
+
+    /// A folder of `count` numbered files, removed on drop.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(tag: &str, count: usize) -> Folder {
+            let dir = std::env::temp_dir().join(format!("scout-ui-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("sub")).unwrap();
+            for i in 0..count {
+                std::fs::write(dir.join(format!("f{i:02}")), "").unwrap();
+            }
+            Folder(dir.canonicalize().unwrap())
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn candidate(path: &str) -> CandidateRow {
+        CandidateRow {
+            id: 1,
+            path: path.into(),
+            s_stored: 0.0,
+            last_update: 0,
+            visits_total: 0,
+            worst_finding: 0,
+        }
+    }
+
+    /// A folder longer than the pane scrolls, and the selected row is
+    /// always among the drawn ones; matches from the index never scroll.
+    #[test]
+    fn a_folder_scrolls_and_the_selection_stays_in_view() {
+        let folder = Folder::new("scroll", 30);
+        let config = config_binding("alt-t");
+        let mut app = bare_app(&config, &format!("{}/", folder.0.display()));
+        app.refresh();
+        assert_eq!((app.results.len(), app.reachable()), (31, 31));
+        for step in (0..31).chain((0..31).rev()) {
+            app.select(step);
+            app.follow_selection();
+            assert!(app.top <= step && step < app.top + app.capacity, "{step}: {}", app.top);
+            assert!(app.top + app.capacity <= 31, "no empty rows at the end");
+        }
+        app.capacity = 0;
+        assert_eq!(app.reachable(), 0, "nothing drawn, nothing reachable");
+
+        app.capacity = 8;
+        app.candidates = (0..20).map(|i| candidate(&format!("/x/file{i}"))).collect();
+        app.query = "file".into();
+        app.selected = 0;
+        app.refresh();
+        app.follow_selection();
+        assert_eq!((app.results.len(), app.reachable(), app.top), (20, 8, 0));
+    }
+
+    /// Right at the end of a path goes into the selected folder; anywhere
+    /// else, and in an ordinary search, it only moves the caret.
+    #[test]
+    fn right_completes_only_at_the_end_of_a_path() {
+        let folder = Folder::new("right", 1);
+        let base = folder.0.display().to_string();
+        let config = config_binding("alt-t");
+        let mut app = bare_app(&config, &format!("{base}/su"));
+        app.refresh();
+        assert_eq!(app.completion(), Some(format!("{base}/sub/")));
+        assert_eq!(app.dispatch("t").unwrap().query, "su", "an action gets the name typed");
+        app.caret = 0;
+        assert_eq!(app.completion(), None);
+
+        app.query = format!("{base}/f00");
+        app.caret = app.query_len();
+        app.retarget();
+        assert_eq!(app.completion(), None, "the file is already spelled out");
+    }
+
+    /// A path that names nothing on disk is still a search of the index.
+    #[test]
+    fn a_path_that_is_nowhere_searches_the_index() {
+        let config = config_binding("alt-t");
+        let mut app = bare_app(&config, "/.claude/projects");
+        app.candidates = vec![candidate("/home/u/.claude/projects")];
+        app.refresh();
+        assert!(!app.browsing);
+        assert_eq!(app.results.len(), 1);
+        assert_eq!(results_title(&app, 40), " results ");
+    }
+
+    /// What an action did to the folder shows when the picker is back, and
+    /// the selection stays on its row.
+    #[test]
+    fn a_folder_is_read_again_after_an_action() {
+        let folder = Folder::new("again", 3);
+        let config = config_binding("alt-t");
+        let mut app = bare_app(&config, &format!("{}/", folder.0.display()));
+        app.refresh();
+        app.select(2);
+        let kept = app.selected_result().unwrap().path.clone();
+        std::fs::write(folder.0.join("a-first"), "").unwrap();
+        app.look_again();
+        assert_eq!(app.results.len(), 5);
+        assert_eq!(app.selected_result().unwrap().path, kept);
+        std::fs::remove_file(&kept).unwrap();
+        app.look_again();
+        assert_eq!(app.selected, 0, "never onto whatever took its place");
+    }
+
+    /// The title names the folder, and keeps its end when it is long.
+    #[test]
+    fn the_title_names_the_folder() {
+        let folder = Folder::new("title", 0);
+        let config = config_binding("alt-t");
+        let mut app = bare_app(&config, "~/sub/");
+        app.home = folder.0.display().to_string();
+        app.refresh();
+        assert_eq!(results_title(&app, 40), " ~/sub ");
+        assert_eq!(nothing_shown(&app), "this folder is empty");
+        app.home = "/nowhere".into();
+        let title = results_title(&app, 14);
+        assert!(title.ends_with("/sub ") && str_columns(&title) <= 12, "{title:?}");
     }
 
     fn press(c: char, modifiers: KeyModifiers) -> KeyEvent {

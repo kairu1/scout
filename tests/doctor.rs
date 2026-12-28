@@ -271,3 +271,29 @@ fn enter_is_checked_for_each_mode_separately() {
     assert!(!text.contains("no action bound to Enter in a session"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Which rules hold is part of the report: built in, from a file, or from
+/// a file scout passes over because it is a link.
+#[test]
+fn the_ignore_rules_in_force_are_named() {
+    let dir = sandbox("ignore");
+    let line = |dir: &Path| {
+        let text = stdout(&doctor(dir));
+        text.lines().find(|l| l.contains("  ignore ")).expect(&text).to_string()
+    };
+    assert!(line(&dir).contains("built in"), "{}", line(&dir));
+
+    let file = dir.join("cfg/scout/ignore");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "# mine\nbuild/\n").unwrap();
+    assert!(line(&dir).contains("1 rule(s) (") && line(&dir).contains("scout/ignore"));
+
+    std::fs::write(&file, "[z-a]\n").unwrap();
+    assert!(line(&dir).trim_start().starts_with("FAIL"));
+
+    std::fs::rename(&file, dir.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(dir.join("elsewhere"), &file).unwrap();
+    let text = line(&dir);
+    assert!(text.trim_start().starts_with("warn") && text.contains("built in"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,0 +1,60 @@
+# What scout leaves out of its index, in every tree it walks.
+#
+# Lives at $XDG_CONFIG_HOME/scout/ignore (usually ~/.config/scout/ignore).
+# The installer puts it there once and never touches it again; without the
+# file scout uses these same rules. An empty file leaves nothing out.
+#
+# The syntax is that of .gitignore, with paths from the root of the disk:
+#   name          a file or folder of that name, anywhere
+#   name/         a folder only
+#   *.log         every file ending so
+#   /var/cache/   exactly that folder
+#   ~/Downloads/  the same, in your home folder
+#   !name         keep what an earlier line leaves out
+# What is inside a folder that is left out cannot be kept by a later line.
+#
+# After a change: `scout index`, or the re-index key in a session. A folder
+# left out here still opens when you type its path in the picker.
+
+# Version control. A repository keeps its marker; only the insides go.
+.git
+.hg
+.svn
+.jj
+
+# Caches
+.cache/
+.npm/
+.pnpm-store/
+.parcel-cache/
+.turbo/
+.sass-cache/
+.gradle/
+__pycache__/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.tox/
+.nox/
+/var/cache/
+~/Library/Caches/
+~/.cargo/registry/
+~/.cargo/git/
+~/go/pkg/mod/
+
+# Installed packages: other people's files, by the ten thousand
+node_modules/
+.venv/
+~/.rustup/toolchains/
+~/.local/share/pnpm/
+~/Library/pnpm/
+~/.conda/pkgs/
+~/.mamba/pkgs/
+
+# Trash and what macOS leaves behind
+.Trash/
+.Trashes/
+~/.local/share/Trash/
+.Spotlight-V100/
+.fseventsd/
+.DS_Store

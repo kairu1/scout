@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.9
+
+### Added
+- Type a path to look into a folder: a search that starts with `/` or `~/`
+  shows what is directly inside, straight from the disk, indexed or not and
+  hidden entries included. Typing on narrows by name, `Right` goes into the
+  selected folder, and a long folder scrolls. Every action works there. A
+  path that names no folder searches the index as before.
+- An ignore file, `~/.config/scout/ignore`, says what the index leaves out
+  in every tree, in the syntax of `.gitignore`. Both installers put one in
+  place that names `.git`, caches, `node_modules`, virtual environments and
+  trash, and never touch yours. `scout doctor` names the rules in force.
+
+### Changed
+- Without an ignore file the same rules apply, so the next `scout index`
+  drops those folders from a tree walked with `--hidden`, and
+  `node_modules` and the like from any tree. An empty ignore file brings
+  them back.
+- In a folder, `{query}` is the name typed after the last slash.
+
 ## 0.4.8
 
 ### Added

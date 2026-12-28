@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # scout installer: build from source, install to ~/.local/bin, point at
-# the shell snippet, and offer a ready-made config when you have none. It
-# never replaces a config and never approves one: scout itself shows what a
+# the shell snippet, put an ignore file where you have none, and offer a
+# ready-made config when you have none. It never replaces either and never approves one: scout itself shows what a
 # config runs and asks, the first time it sees it.
 #
 #   ./install.sh                 # install to ~/.local/bin
@@ -46,6 +46,7 @@ esac
 # The release installer has to stand alone, so the offer lives there.
 eval "$(sed -n '/^# >>> config offer/,/^# <<< config offer/p' "$here/install-release.sh")"
 offer_config "$here/examples/config.toml"
+put_ignore "$here/examples/ignore"
 
 cat <<MSG
 

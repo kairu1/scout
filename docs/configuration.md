@@ -49,6 +49,27 @@ stops the chain; under `continue` every step runs and the exit code is 2
 if none succeeded. A visit is credited to the path on the first
 successful step.
 
+## The ignore file
+
+`ignore`, beside `config.toml` and searched for in the same three places,
+names what the index leaves out in every tree, whatever `--hidden` says.
+The first regular file wins; without one the rules in
+[`examples/ignore`](../examples/ignore) apply, which is also the file the
+installers put in place. An empty file leaves nothing out.
+
+The syntax is that of `.gitignore`, with paths from the root of the disk:
+`node_modules/` is a folder of that name anywhere, `/var/cache/` exactly
+that folder, `~/Downloads/` the same in your home, and `!name` keeps what an
+earlier line leaves out. What is inside a folder that is left out cannot be
+kept. A line that does not parse stops the walk and is named; the previous
+index keeps serving.
+
+Changes take effect at the next `scout index`. A tree you index by name is
+walked even when a rule names it (`scout index ~/.cache`), and a folder left
+out still opens when you type its path in the picker. The rules run nothing,
+so editing them never asks for approval. Repositories' own `.gitignore`
+files are honoured as well.
+
 ## Placeholders
 
 `{path}` `{name}` `{parent}` `{dir}` `{ext}` `{repo_root}` `{home}`
@@ -57,7 +78,8 @@ placeholder refuses the file at load. `{dir}` is the selection when it is
 a directory and its parent otherwise (the `cwd` for a command about the
 selection). `{ext}` is undefined on a directory and
 `{repo_root}` is undefined outside a git repository; a step that needs
-one fails and says what to do instead. `{env.NAME}` resolves only
+one fails and says what to do instead. `{query}` is the search text; while
+looking into a folder, the part after the last slash. `{env.NAME}` resolves only
 against an `env` step earlier in the same action, never your shell's
 environment; to use a shell variable, write `$VAR` in a `print` template
 and let your shell expand it.

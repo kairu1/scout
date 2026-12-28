@@ -16,14 +16,15 @@ use std::sync::{Arc, RwLock};
 use rusqlite::Connection;
 
 use super::{logging, open_default_db};
+use crate::index::ignored::IgnoreRules;
 use crate::index::roots::{self, Root, WalkFlags};
 use crate::index::walk::{walk, WalkConfig};
 use crate::index::write::{
     batched_insert_with, InsertStats, MultiWalk, WriteOptions, DEFAULT_BATCH_SIZE,
 };
-use crate::platform::signals;
 use crate::platform::time::unix_now;
-use crate::{index, Error};
+use crate::platform::{signals, xdg};
+use crate::{index, locations, Error};
 
 /// What `scout index` was asked to do with one path.
 pub struct WalkRequest {
@@ -49,8 +50,11 @@ pub fn walk_root(
             std::io::Error::new(std::io::ErrorKind::NotADirectory, "not a directory"),
         ));
     }
+    // Read before the root is recorded: a mistake in the ignore file must
+    // not leave a tree behind that was never walked.
+    let rules = ignore_rules()?;
     let root = roots::ensure(conn, &canonical, request.flags)?;
-    let stats = walk_known_root(conn, &root, request.progress.clone())?;
+    let stats = walk_known_root(conn, &root, rules, request.progress.clone())?;
     Ok((root, stats))
 }
 
@@ -58,6 +62,7 @@ pub fn walk_root(
 pub fn walk_known_root(
     conn: &mut Connection,
     root: &Root,
+    ignore: IgnoreRules,
     progress: Option<Arc<AtomicU64>>,
 ) -> crate::Result<InsertStats> {
     // A root whose directory is gone (unmounted, deleted) is not an empty
@@ -66,8 +71,12 @@ pub fn walk_known_root(
     if !root.path.is_dir() {
         return Ok(InsertStats { absent: true, ..InsertStats::default() });
     }
-    let config =
-        WalkConfig { root: root.path.clone(), follow_symlinks: root.follow, hidden: root.hidden };
+    let config = WalkConfig {
+        root: root.path.clone(),
+        follow_symlinks: root.follow,
+        hidden: root.hidden,
+        ignore,
+    };
     let options =
         WriteOptions { batch_size: DEFAULT_BATCH_SIZE, root, recon: root.recon, progress };
     batched_insert_with(conn, walk(&config), &options)
@@ -87,6 +96,7 @@ pub fn walk_all(
     if roots.is_empty() {
         return Err(Error::NoRoots);
     }
+    let rules = ignore_rules()?;
     let mut report = MultiWalk { walks: Vec::new(), roots_total: roots.len() };
     for (i, root) in roots.iter().enumerate() {
         if let Some(label) = &label {
@@ -97,7 +107,7 @@ pub fn walk_all(
         if let Some(progress) = &progress {
             progress.store(0, std::sync::atomic::Ordering::Relaxed);
         }
-        let stats = walk_known_root(conn, root, progress.clone())?;
+        let stats = walk_known_root(conn, root, rules.clone(), progress.clone())?;
         let completed = stats.completed;
         report.walks.push((root.path.clone(), stats));
         if !completed || signals::interrupt_requested() {
@@ -105,6 +115,10 @@ pub fn walk_all(
         }
     }
     Ok(report)
+}
+
+fn ignore_rules() -> crate::Result<IgnoreRules> {
+    IgnoreRules::load(&locations::ignore_chain()?, &xdg::home()?)
 }
 
 fn report_line(root: &Path, stats: &InsertStats, recon: bool) -> String {

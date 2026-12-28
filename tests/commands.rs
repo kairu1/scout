@@ -295,3 +295,41 @@ fn index_refuses_bad_roots_and_an_absent_root_keeps_serving() {
     assert_eq!(run(&dir, &["query", "keep"]).status.code(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The ignore file is read on every walk: what it starts to name leaves
+/// the index, and a line that is no pattern stops the walk before anything
+/// is recorded or lost.
+#[test]
+fn the_ignore_file_decides_what_an_index_holds() {
+    let dir = sandbox("ignore");
+    let tree = dir.join("tree");
+    for sub in [".git", ".claude", "build"] {
+        std::fs::create_dir(tree.join(sub)).unwrap();
+        std::fs::write(tree.join(sub).join("inside"), "").unwrap();
+    }
+    let path = tree.to_str().unwrap();
+    let file = dir.join("cfg/scout/ignore");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let found = || stdout(&run(&dir, &["query", "inside"]));
+
+    std::fs::write(&file, "[z-a]\n").unwrap();
+    assert_eq!(run(&dir, &["index", path, "--hidden"]).status.code(), Some(1));
+    let again = run(&dir, &["index"]);
+    assert!(String::from_utf8_lossy(&again.stderr).contains("nothing indexed yet"));
+    std::fs::remove_file(&file).unwrap();
+
+    assert!(run(&dir, &["index", path, "--hidden"]).status.success());
+    let text = found();
+    assert!(text.contains(".claude/inside") && text.contains("build/inside"), "{text}");
+    assert!(!text.contains(".git/"), "the built-in rules hold without a file: {text}");
+
+    std::fs::write(&file, "build/\n").unwrap();
+    assert!(run(&dir, &["index"]).status.success());
+    let text = found();
+    assert!(!text.contains("build/") && text.contains(".git/inside"), "{text}");
+
+    std::fs::write(&file, "ok\n[z-a]\n").unwrap();
+    assert_eq!(run(&dir, &["index"]).status.code(), Some(1));
+    assert_eq!(found(), text, "the last good index still serves");
+    let _ = std::fs::remove_dir_all(&dir);
+}

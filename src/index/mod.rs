@@ -2,8 +2,8 @@
 //! often it has been used.
 //!
 //! Owns: the schema and its migrations, the open discipline (private
-//! file, owner check, WAL, no symlinks), the streaming walker and the
-//! batched writer, the frecency arithmetic and the visit credit, crash
+//! file, owner check, WAL, no symlinks), the streaming walker, what it
+//! leaves out, the batched writer, the frecency arithmetic and the visit credit, crash
 //! recovery, and the pacing that keeps the writer from checkpointing
 //! under a live query.
 //! Refuses to know about: ranking, config, actions, terminals. It hands
@@ -14,6 +14,7 @@
 //! walk that stops early leaves the previous generation serving.
 
 pub mod frecency;
+pub mod ignored;
 mod open;
 pub mod pacing;
 pub mod recovery;

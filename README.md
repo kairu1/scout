@@ -24,22 +24,25 @@ That fetches the latest release tarball, checks it against the checksum
 published beside it (integrity of the download, not a signature: both
 come from the release), refuses a tarball that is missing a file or
 whose binary does not report the requested version, installs the binary
-to `~/.local/bin`, the shell snippet and reference config to
+to `~/.local/bin`, the shell snippet, reference config and ignore file to
 `~/.local/share/scout-dist`, and adds the shell integration once, to
 `~/.bashrc`, or on macOS to `~/.zshrc` (for a bash user, the login file
 bash reads), where it also puts `~/.local/bin` on your PATH. If you have no
 config yet it shows you a ready-made one and offers to set it up: `y` for
 the starter set, `f` for the full one. Scout still lists what a config
-can run and asks you to approve it before it uses it.
+can run and asks you to approve it before it uses it. An
+[ignore file](docs/configuration.md#the-ignore-file) that keeps `.git` and
+caches out of the index is put in place if you have none.
 
 Updating is the same command: it replaces the binary and snippet,
 rewrites the rc block only if it sources an older location (keeping a
 copy of the file), and never
-replaces your config. `sh -s -- 0.4.7` pins a version,
+replaces your config or ignore file. `sh -s -- 0.4.7` pins a version,
 `PREFIX=/opt/tools` moves the install, `SCOUT_RC=~/.zshrc` picks another
 rc file, `SCOUT_NO_RC` set to anything leaves every rc file alone, and
 `SCOUT_CONFIG=starter` (or `full`, `none`) answers the config question
-ahead. Read the script first if piping to `sh` is not your habit:
+ahead (`none` leaves out the ignore file too). Read the script first if
+piping to `sh` is not your habit:
 `curl -fsSLO …/install-release.sh && sh install-release.sh`.
 
 From source (a Rust toolchain and a C compiler; on macOS,
@@ -67,6 +70,12 @@ which is how you refresh; paths that have gone away are tombstoned when
 the walk completes and purged after 182 days. `scout index --forget
 <path>` drops a tree.
 
+Hidden files stay out unless you add a tree with `--hidden`; `.git`, caches,
+`node_modules` and what else your
+[ignore file](docs/configuration.md#the-ignore-file) names stay out always.
+So `scout index ~ --hidden` makes `~/.claude` or `~/.config` searchable
+without the thousands of files nobody looks for.
+
 ## The picker
 
 The frame is gold for a one-shot `scout` and burgundy for a session, so
@@ -82,9 +91,21 @@ column separates a git repository (`⑂`) from a directory (`‣`) from a
 file, and shows `❢` on a path where recon found something (below).
 Matched characters are highlighted; rank is the order.
 
+### Looking into a folder
+
+Start with `/` or `~/` and scout shows what is directly inside that folder,
+read from the disk: indexed or not, ignored or not, hidden entries always.
+`~/.claude/` lists the folder, `~/.claude/pro` narrows it to `projects`, and
+`Right` goes in. Folders come first and hidden entries last, a long folder
+scrolls, and every action works on what you see. When the path names no
+folder, or nothing in it fits, the index is searched instead.
+
+### Keys
+
 | key | does |
 |---|---|
 | type | filter; `Left`/`Right`, `Home`/`End`, `Backspace`, `Delete` edit the text |
+| `Right` at the end of a path | go into the selected folder |
 | `Up`/`Down` | move the selection |
 | `Enter` | run the default action |
 | `Tab` | open the action pane: a filterable column of the actions that apply here; the bottom line says what the highlighted one does |
@@ -290,13 +311,14 @@ picker logs to `$XDG_STATE_HOME/scout/scout.log`).
 | path | contents |
 |---|---|
 | `$XDG_CONFIG_HOME/scout/config.toml` | your actions; portable |
+| `$XDG_CONFIG_HOME/scout/ignore` | what the index leaves out; portable |
 | `$XDG_DATA_HOME/scout/index.db` | index, frecency, recon findings (SQLite, WAL, 0600) |
 | `$XDG_STATE_HOME/scout/trusted-config.sha256` | hashes of the configs you approved |
 | `$XDG_STATE_HOME/scout/scout.log` | picker log |
 
 The release installer's files are not scout's: `$PREFIX/bin/scout`,
-`$PREFIX/share/scout-dist/scout.bash` and `config.toml` (the reference
-copy), kept apart from the data directory above so an install never
+`$PREFIX/share/scout-dist/scout.bash`, `config.toml` and `ignore` (the
+reference copies), kept apart from the data directory above so an install never
 changes its mode.
 
 ## Licence
